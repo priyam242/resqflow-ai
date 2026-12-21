@@ -1,0 +1,66 @@
+# Environment files and secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Python virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python bytecode and build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Node / Frontend dependencies and build output
+node_modules/
+frontend/dist/
+frontend/build/
+.vite/
+
+# Local SQLite databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs
+*.log
+logs/
+
+# Test and tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+
+# Coverage reports
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Local pilot datasets, customer JSONL files, archives, and private data
+pilot_pack/
+*pilot_pack*/
+*pilot*data*/
+data/
+datasets/
+private/
+private_data/
+customer_data/
+*.jsonl
+*.zip
+
+# OS / Editor artifacts
+.DS_Store
+Thumbs.db
+output.txt
