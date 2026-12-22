@@ -468,8 +468,13 @@ def test_fix4_ops_auth_role_separation_and_webhook_config(monkeypatch) -> None:
             auth=("ops-lead", "StrongOpsPass!2026"),
         ).status_code == 200
 
-        # 3. Customer chat role stays separate from ops auth.
-        r_chat = client.post(f"/api/chat/{cid}/customer-reply", json={"text": "Hello"})
+        # 3. Customer chat simulator requires ops auth (UUID alone is not authorization).
+        assert client.post(f"/api/chat/{cid}/customer-reply", json={"text": "Hello"}).status_code == 401
+        r_chat = client.post(
+            f"/api/chat/{cid}/customer-reply",
+            json={"text": "Hello"},
+            auth=("ops-lead", "StrongOpsPass!2026"),
+        )
         assert r_chat.status_code == 200
 
         # 4. Eval endpoint contract works WITHOUT ops credentials.

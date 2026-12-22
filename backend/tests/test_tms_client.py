@@ -29,6 +29,7 @@ from app.schemas.tms import (  # noqa: E402
 from app.tms.client import (  # noqa: E402
     PincodeNotServiceableError,
     TmsClient,
+    hash_api_key,
 )
 from app.tms.rate_limiter import PerKeyRateLimiter  # noqa: E402
 
@@ -197,7 +198,7 @@ def test_lost_response_reconciliation_and_no_double_booking() -> None:
     valid_date_str = valid_date.isoformat()
 
     db = _make_memory_db()
-    db.add(Shipment(awb="AWB_LOST_1", status="open"))
+    db.add(Shipment(awb="AWB_LOST_1", status="open", tms_api_key_hash=hash_api_key("test-key-reconcile")))
     db.commit()
 
     def handler(request: httpx.Request) -> httpx.Response:

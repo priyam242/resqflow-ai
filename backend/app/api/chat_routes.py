@@ -14,10 +14,15 @@ from ..database import get_db_session
 from ..intelligence.orchestrator import ConversationOrchestrator
 from ..models.conversation import Conversation
 from ..models.shipment import Shipment
+from ..safety.auth import require_ops_auth
 from ..safety.crypto import decrypt_secret
 from ..tms.client import TmsClient
 
-router = APIRouter(prefix="/chat", tags=["chat-simulator"])
+router = APIRouter(
+    prefix="/chat",
+    tags=["chat-simulator"],
+    dependencies=[Depends(require_ops_auth)],
+)
 
 _DEFAULT_SANDBOX_URL = "https://d2fx6o52qv8n2b.cloudfront.net"
 _CHAT_TMS_TRANSPORT: httpx.AsyncBaseTransport | None = None

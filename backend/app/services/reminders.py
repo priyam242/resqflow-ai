@@ -86,7 +86,8 @@ def process_no_reply_reminders(
             conv.assigned_mode = "human"
             conv.state = "escalated_no_reply"
             conv.resolved_outcome = "no_reply"
-            conv.resolved_at = current_time
+            # Do NOT set resolved_at: escalating an unanswered thread to human ops is NOT resolved.
+            conv.resolved_at = None
             db.add(
                 ShipmentTimelineEvent(
                     shipment_id=shipment.id,

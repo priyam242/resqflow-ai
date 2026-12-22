@@ -23,6 +23,10 @@ services:
         value: "gemini-2.5-flash"
       - key: REMINDER_DELAY_MINUTES
         value: "60"
+      - key: BACKGROUND_WORKER_ENABLED
+        value: "false"
+      - key: BACKGROUND_POLL_INTERVAL_SECONDS
+        value: "300"
       - key: ALLOWED_ORIGINS
         value: ""
       - key: DATABASE_URL

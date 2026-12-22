@@ -32,6 +32,7 @@ from ..schemas.tms import (
 )
 from ..services.ndr_ingestion import upsert_ndr_event
 from ..services.reminders import process_no_reply_reminders
+from ..services.scheduler import run_maintenance_cycle
 from ..tms.client import PincodeNotServiceableError, TmsClient, TmsClientError
 
 logger = get_safe_logger(__name__)
@@ -120,21 +121,39 @@ def _serialize_shipment_safe(shipment: Shipment) -> dict[str, Any]:
 
 
 @router.get("/metrics")
-def get_ops_metrics(db: Session = Depends(get_db_session)) -> dict[str, Any]:
+def get_ops_metrics(
+    tenant_key_hash: str | None = Query(default=None),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
     """Compute 100% real SQL-derived operational, recovery, and INR cost metrics."""
-    shipments = db.scalars(select(Shipment)).all()
-    conversations = db.scalars(select(Conversation)).all()
-    messages = db.scalars(select(Message)).all()
+    ship_stmt = select(Shipment)
+    conv_stmt = select(Conversation)
+    if tenant_key_hash:
+        ship_stmt = ship_stmt.where(Shipment.tms_api_key_hash == tenant_key_hash)
+        conv_stmt = conv_stmt.where(Conversation.tms_api_key_hash == tenant_key_hash)
+
+    shipments = db.scalars(ship_stmt).all()
+    conversations = db.scalars(conv_stmt).all()
+    conv_ids = [c.id for c in conversations]
+    messages = (
+        db.scalars(select(Message).where(Message.conversation_id.in_(conv_ids))).all()
+        if conv_ids
+        else []
+    )
 
     total_shipments = len(shipments)
     contacted_shipment_ids = {c.shipment_id for c in conversations}
     contacted_count = len(contacted_shipment_ids)
 
-    resolved_convs = [c for c in conversations if c.resolved_at is not None or c.state == "resolved"]
+    resolved_convs = [
+        c
+        for c in conversations
+        if c.state == "resolved" and c.resolved_outcome != "no_reply"
+    ]
     resolved_count = len(resolved_convs)
 
-    rescued_outcomes = {"reattempt", "address_update", "prepaid"}
-    rescued_count = sum(1 for c in conversations if c.resolved_outcome in rescued_outcomes)
+    actioned_outcomes = {"reattempt", "address_update", "prepaid"}
+    actioned_count = sum(1 for c in conversations if c.resolved_outcome in actioned_outcomes)
     rto_count = sum(1 for c in conversations if c.resolved_outcome == "rto")
     opted_out_count = sum(1 for s in shipments if s.opted_out)
     human_escalated_count = sum(1 for c in conversations if c.assigned_mode == "human")
@@ -146,10 +165,12 @@ def get_ops_metrics(db: Session = Depends(get_db_session)) -> dict[str, Any]:
             end = c.resolved_at if c.resolved_at.tzinfo else c.resolved_at.replace(tzinfo=timezone.utc)
             durations_min.append(max((end - start).total_seconds() / 60.0, 0.0))
 
-    median_resolve_min = round(median(durations_min), 2) if durations_min else 0.0
+    median_resolve_min = round(median(durations_min), 2) if durations_min else None
     total_llm_calls = sum(int(c.llm_calls_count or 0) for c in conversations)
     total_cost_inr = round(sum(float(c.estimated_cost_inr or 0.0) for c in conversations), 4)
-    cost_per_rescued = round(total_cost_inr / rescued_count, 4) if rescued_count > 0 else 0.0
+    cost_per_actioned = (
+        round(total_cost_inr / actioned_count, 4) if actioned_count > 0 else None
+    )
 
     gate_breakdown = {
         "rule": 0,
@@ -162,21 +183,36 @@ def get_ops_metrics(db: Session = Depends(get_db_session)) -> dict[str, Any]:
         if m.sender in {"agent", "ops"} and m.resolution_source in gate_breakdown:
             gate_breakdown[m.resolution_source] += 1
 
+    actioned_pct = (
+        round((actioned_count / total_shipments) * 100.0, 2) if total_shipments else None
+    )
+    contact_rate_pct = (
+        round((contacted_count / total_shipments) * 100.0, 2) if total_shipments else None
+    )
+
     return {
         "total_shipments": total_shipments,
         "contacted_count": contacted_count,
         "resolved_count": resolved_count,
-        "rescued_count": rescued_count,
+        "actioned_count": actioned_count,
+        "actioned_pct": actioned_pct,
+        # Backward-compatible aliases representing scheduled/actioned intents (NOT confirmed deliveries).
+        "rescued_count": actioned_count,
+        "rescued_pct": actioned_pct,
+        # Live physical delivery confirmation from TMS is not implemented yet -> explicitly None (unavailable).
+        "confirmed_deliveries_count": None,
+        "confirmed_delivery_rate_pct": None,
         "rto_count": rto_count,
         "opted_out_count": opted_out_count,
         "human_escalated_count": human_escalated_count,
-        "rescued_pct": round((rescued_count / total_shipments) * 100.0, 2) if total_shipments else 0.0,
-        "contact_rate_pct": round((contacted_count / total_shipments) * 100.0, 2) if total_shipments else 0.0,
+        "contact_rate_pct": contact_rate_pct,
         "median_time_to_resolve_minutes": median_resolve_min,
         "total_llm_calls": total_llm_calls,
         "total_estimated_cost_inr": total_cost_inr,
-        "cost_per_rescued_shipment_inr": cost_per_rescued,
-        "under_inr_10_threshold": cost_per_rescued < 10.0,
+        "cost_per_rescued_shipment_inr": cost_per_actioned,
+        "under_inr_10_threshold": (
+            cost_per_actioned < 10.0 if cost_per_actioned is not None else None
+        ),
         "gate_breakdown": gate_breakdown,
     }
 
@@ -189,10 +225,18 @@ def list_ops_conversations(
     brand: str | None = Query(default=None),
     assigned_mode: str | None = Query(default=None),
     search: str | None = Query(default=None),
+    tenant_key_hash: str | None = Query(default=None),
     db: Session = Depends(get_db_session),
 ) -> list[dict[str, Any]]:
     """List conversations with filters and strictly masked customer phone numbers."""
-    stmt = select(Conversation, Shipment).join(Shipment, Conversation.shipment_id == Shipment.id)
+    stmt = (
+        select(Conversation, Shipment)
+        .join(Shipment, Conversation.shipment_id == Shipment.id)
+        .where(Conversation.tms_api_key_hash == Shipment.tms_api_key_hash)
+    )
+
+    if tenant_key_hash:
+        stmt = stmt.where(Shipment.tms_api_key_hash == tenant_key_hash)
 
     if status_filter:
         stmt = stmt.where(
@@ -261,7 +305,7 @@ def get_ops_conversation_detail(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
 
     ship = db.get(Shipment, conv.shipment_id)
-    if ship is None:
+    if ship is None or ship.tms_api_key_hash != conv.tms_api_key_hash:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shipment not found.")
 
     messages = db.scalars(
@@ -272,9 +316,10 @@ def get_ops_conversation_detail(
         .where(ShipmentTimelineEvent.shipment_id == ship.id)
         .order_by(ShipmentTimelineEvent.id.asc())
     ).all()
+    tenant_prefix = f"{ship.tms_api_key_hash}:{ship.awb}:"
     idempotency = db.scalars(
         select(TmsIdempotencyRecord)
-        .where(TmsIdempotencyRecord.awb == ship.awb)
+        .where(TmsIdempotencyRecord.logical_action_key.like(f"{tenant_prefix}%"))
         .order_by(TmsIdempotencyRecord.id.asc())
     ).all()
 
@@ -478,6 +523,15 @@ def trigger_reminders(
 ) -> dict[str, int]:
     """Run 1-reminder -> ops-escalation worker on demand."""
     return process_no_reply_reminders(db, reminder_delay_minutes=delay_minutes)
+
+
+@router.post("/maintenance/run")
+async def trigger_maintenance(
+    delay_minutes: int | None = Query(default=None, ge=0),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Run one guarded maintenance cycle (reminders, NDR polling, and pending STOP retries)."""
+    return await run_maintenance_cycle(db, reminder_delay_minutes=delay_minutes)
 
 
 @router.post("/conversations/{conversation_id}/voice-call")

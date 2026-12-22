@@ -13,6 +13,7 @@ from ..config import get_settings
 from ..database import get_db_session
 from ..schemas.tms import NdrEventPayload
 from ..services.ndr_ingestion import upsert_ndr_event
+from ..tms.client import hash_api_key
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
@@ -37,6 +38,11 @@ def receive_tms_webhook(
         )
 
     expected_secret = settings.TMS_WEBHOOK_SECRET.strip()
+    if settings.APP_ENV.strip().lower() == "production" and not expected_secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="TMS_WEBHOOK_SECRET must be configured before enabling webhooks in production.",
+        )
     if expected_secret:
         if not x_webhook_secret or not secrets.compare_digest(
             x_webhook_secret.encode("utf-8"),
@@ -61,7 +67,17 @@ def receive_tms_webhook(
             detail="Invalid NDR event fields in webhook payload.",
         ) from exc
 
-    shipment, created = upsert_ndr_event(db, event, source="webhook")
+    api_key = settings.TMS_API_KEY.strip()
+    if settings.APP_ENV.strip().lower() == "production" and not api_key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="TMS_API_KEY must be configured for production webhook tenant isolation.",
+        )
+
+    tenant_scope = hash_api_key(api_key)
+    shipment, created = upsert_ndr_event(
+        db, event, tenant_key_hash=tenant_scope, source="webhook"
+    )
     return {
         "status": "accepted",
         "awb": shipment.awb,

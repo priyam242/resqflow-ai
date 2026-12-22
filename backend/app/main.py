@@ -1,5 +1,6 @@
 """FastAPI application entrypoint and single-origin static SPA serving."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -15,16 +16,32 @@ from .api.ops_routes import router as ops_router
 from .api.webhooks import router as webhooks_router
 from .config import get_settings, validate_runtime_settings
 from .database import init_db
+from .services.scheduler import background_maintenance_loop
 
 _FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Validate runtime settings and initialize DB tables safely without blocking /api/health."""
-    validate_runtime_settings(get_settings())
+    """Validate runtime settings, initialize DB, and optionally run single-worker loop."""
+    settings = get_settings()
+    validate_runtime_settings(settings)
     init_db()
-    yield
+
+    stop_event = asyncio.Event()
+    worker_task: asyncio.Task[None] | None = None
+    if settings.BACKGROUND_WORKER_ENABLED:
+        worker_task = asyncio.create_task(background_maintenance_loop(stop_event))
+    try:
+        yield
+    finally:
+        if worker_task is not None:
+            stop_event.set()
+            worker_task.cancel()
+            try:
+                await worker_task
+            except asyncio.CancelledError:
+                pass
 
 
 def create_app() -> FastAPI:

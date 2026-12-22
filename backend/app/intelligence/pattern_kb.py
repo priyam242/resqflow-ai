@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models.patterns import ApprovedPattern, PatternCandidate
-from ..safety.pii import assess_external_ai_privacy, scrub_text
+from ..safety.pii import AllowlistedLlmPayload, build_allowlisted_llm_representation
 
 
 def normalize_pattern_text(text: str) -> str:
@@ -51,29 +51,39 @@ def lookup_approved_pattern(
 def record_pattern_candidate(
     db: Session,
     *,
-    raw_text: str,
+    raw_text: str = "",
     language: str,
     proposed_intent: str,
     slots: dict[str, Any] | None = None,
+    allowlisted_payload: AllowlistedLlmPayload | None = None,
     known_name: str | None = None,
     known_address: str | None = None,
 ) -> PatternCandidate | None:
-    """Queue a PII-safe pattern candidate for human operator approval (fail closed)."""
-    if proposed_intent == "address_update":
-        return None
-    allowed, _ = assess_external_ai_privacy(
-        raw_text,
-        customer_name=known_name,
-        address_line1=known_address,
-    )
-    if not allowed:
+    """Queue a strictly generalized, PII-free cue signature for operator review.
+
+    Never persists raw customer messages, names, addresses, or phone fragments.
+    """
+    if proposed_intent in {"address_update", "clarify"}:
         return None
 
-    scrubbed = scrub_text(raw_text).strip()
+    payload = allowlisted_payload
+    if payload is None:
+        payload, _ = build_allowlisted_llm_representation(
+            raw_text,
+            language=language,
+            reason_code="UNKNOWN",
+            state="awaiting_reply",
+            customer_name=known_name,
+            address_line1=known_address,
+        )
+    if payload is None or not payload.cue_tags:
+        return None
+
+    generalized = payload.canonical_signature()[:512]
     candidate = PatternCandidate(
-        scrubbed_sample=scrubbed,
-        proposed_pattern=normalize_pattern_text(scrubbed)[:512],
-        language=language,
+        scrubbed_sample=generalized,
+        proposed_pattern=normalize_pattern_text(generalized)[:512],
+        language=payload.language,
         proposed_intent=proposed_intent,
         slots_json=slots,
         status="pending_approval",

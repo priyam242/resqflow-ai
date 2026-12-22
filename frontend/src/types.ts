@@ -2,17 +2,21 @@ export interface OpsMetrics {
   total_shipments: number;
   contacted_count: number;
   resolved_count: number;
+  actioned_count: number;
+  actioned_pct: number | null;
   rescued_count: number;
+  rescued_pct: number | null;
+  confirmed_deliveries_count: number | null;
+  confirmed_delivery_rate_pct: number | null;
   rto_count: number;
   opted_out_count: number;
   human_escalated_count: number;
-  rescued_pct: number;
-  contact_rate_pct: number;
-  median_time_to_resolve_minutes: number;
+  contact_rate_pct: number | null;
+  median_time_to_resolve_minutes: number | null;
   total_llm_calls: number;
   total_estimated_cost_inr: number;
-  cost_per_rescued_shipment_inr: number;
-  under_inr_10_threshold: boolean;
+  cost_per_rescued_shipment_inr: number | null;
+  under_inr_10_threshold: boolean | null;
   gate_breakdown: Record<string, number>;
 }
 

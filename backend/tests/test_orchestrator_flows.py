@@ -245,7 +245,10 @@ def test_gate2_approved_pattern_and_gate3_pii_masked_llm_fallback() -> None:
 
     assert len(captured_bodies) == 1
     assert "9876543210" not in captured_bodies[0]
-    assert "******3210" in captured_bodies[0]
+    assert "3210" not in captured_bodies[0]
+    assert "Dispatch after sunset" not in captured_bodies[0]
+    assert "ask_dispatch" in captured_bodies[0]
+    assert "time_after_sunset" in captured_bodies[0]
     assert conv2.llm_calls_count == 1
     assert 0 < conv2.estimated_cost_inr < 1.0  # Far below INR 10 threshold!
     assert "2026-12-22" in r_llm[0]
@@ -254,4 +257,7 @@ def test_gate2_approved_pattern_and_gate3_pii_masked_llm_fallback() -> None:
     assert candidate is not None
     assert candidate.status == "pending_approval"
     assert "9876543210" not in candidate.scrubbed_sample
+    assert "3210" not in candidate.scrubbed_sample
+    assert "Dispatch after sunset" not in candidate.scrubbed_sample
+    assert candidate.scrubbed_sample.startswith("cues ")
     db2.close()

@@ -53,7 +53,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   if (!headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  if (url.startsWith("/api/ops")) {
+  if (url.startsWith("/api/ops") || url.startsWith("/api/chat")) {
     const auth = getOpsAuthHeader();
     if (auth) {
       headers.set("Authorization", auth);

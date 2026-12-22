@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 from sqlalchemy import and_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
@@ -33,6 +34,8 @@ logger = get_safe_logger(__name__)
 
 _TRANSIENT_STATUS_CODES = {500, 502, 503, 504}
 _SHARED_RATE_LIMITER = PerKeyRateLimiter(max_requests=30, window_seconds=60.0)
+_INFLIGHT_LOCKS_GUARD = asyncio.Lock()
+_INFLIGHT_WRITE_LOCKS: dict[str, asyncio.Lock] = {}
 
 
 class TmsClientError(Exception):
@@ -99,17 +102,33 @@ def _reconcile_reattempt(shipment: dict[str, Any], payload: dict[str, Any]) -> b
     return False
 
 
+def _norm_addr_part(val: Any) -> str:
+    return " ".join(str(val or "").strip().lower().split())
+
+
 def _reconcile_address(shipment: dict[str, Any], payload: dict[str, Any]) -> bool:
-    """Check whether GET /v1/shipments/{awb} already reflects the updated address."""
+    """Check whether GET /v1/shipments/{awb} strictly reflects the full updated address."""
     addr = shipment.get("address")
-    if isinstance(addr, dict):
-        if (
-            str(addr.get("pincode", "")) == str(payload.get("pincode", ""))
-            and str(addr.get("city", "")).strip().lower()
-            == str(payload.get("city", "")).strip().lower()
-        ):
-            return True
-    return False
+    if not isinstance(addr, dict):
+        return False
+
+    req_pin = str(payload.get("pincode", "")).strip()
+    req_city = _norm_addr_part(payload.get("city"))
+    req_line1 = _norm_addr_part(payload.get("line1"))
+    req_landmark = _norm_addr_part(payload.get("landmark"))
+
+    if not req_pin or not req_city or not req_line1:
+        return False
+
+    if str(addr.get("pincode", "")).strip() != req_pin:
+        return False
+    if _norm_addr_part(addr.get("city")) != req_city:
+        return False
+    if _norm_addr_part(addr.get("line1")) != req_line1:
+        return False
+    if req_landmark and _norm_addr_part(addr.get("landmark")) != req_landmark:
+        return False
+    return True
 
 
 def _reconcile_prepaid(shipment: dict[str, Any], _payload: dict[str, Any]) -> bool:
@@ -309,12 +328,6 @@ class TmsClient:
             )
         )
         if shipment is None:
-            shipment = self.db.scalar(
-                select(Shipment).where(
-                    and_(Shipment.tms_api_key_hash == "local_default", Shipment.awb == awb)
-                )
-            )
-        if shipment is None:
             return
         self.db.add(
             ShipmentTimelineEvent(
@@ -344,6 +357,24 @@ class TmsClient:
             return shipment_data
         return None
 
+    async def _get_logical_lock(self, logical_key: str) -> asyncio.Lock:
+        async with _INFLIGHT_LOCKS_GUARD:
+            lock = _INFLIGHT_WRITE_LOCKS.get(logical_key)
+            if lock is None:
+                lock = asyncio.Lock()
+                _INFLIGHT_WRITE_LOCKS[logical_key] = lock
+            return lock
+
+    def _select_idempotency_record(self, logical_key: str) -> TmsIdempotencyRecord | None:
+        assert self.db is not None
+        stmt = select(TmsIdempotencyRecord).where(
+            TmsIdempotencyRecord.logical_action_key == logical_key
+        )
+        bind = self.db.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            stmt = stmt.with_for_update()
+        return self.db.scalar(stmt)
+
     async def _execute_idempotent_write(
         self,
         *,
@@ -358,120 +389,148 @@ class TmsClient:
             raise ValueError("Database session is required for idempotent TMS writes.")
 
         logical_key = f"{self.key_hash}:{awb}:{action_type}:{_payload_fingerprint(payload)}"
-        record = self.db.scalar(
-            select(TmsIdempotencyRecord).where(
-                TmsIdempotencyRecord.logical_action_key == logical_key
-            )
-        )
+        write_lock = await self._get_logical_lock(logical_key)
 
-        if record is not None and record.status in {"succeeded", "reconciled"}:
-            return record.response_json or {"status": record.status, "awb": awb}
+        async with write_lock:
+            record = self._select_idempotency_record(logical_key)
 
-        if record is None:
-            record = TmsIdempotencyRecord(
-                logical_action_key=logical_key,
-                idempotency_key=str(uuid.uuid4()),
-                awb=awb,
-                action_type=action_type,
-                endpoint=endpoint,
-                request_payload_json=redact_dict(payload),
-                status="pending",
-                attempt_count=0,
-            )
-            self.db.add(record)
-            self.db.commit()
-            self.db.refresh(record)
+            if record is not None and record.status in {"succeeded", "reconciled"}:
+                return record.response_json or {"status": record.status, "awb": awb}
 
-        headers = {"Idempotency-Key": record.idempotency_key}
-        last_error: Exception | None = None
-
-        for attempt in range(self.max_attempts):
-            record.attempt_count += 1
-            self.db.commit()
-
-            try:
-                response = await self._request_once(
-                    "POST", endpoint, json_body=payload, extra_headers=headers
+            if record is None:
+                candidate = TmsIdempotencyRecord(
+                    logical_action_key=logical_key,
+                    idempotency_key=str(uuid.uuid4()),
+                    awb=awb,
+                    action_type=action_type,
+                    endpoint=endpoint,
+                    request_payload_json=redact_dict(payload),
+                    status="pending",
+                    attempt_count=0,
                 )
-            except (httpx.TimeoutException, httpx.TransportError) as exc:
-                last_error = exc
-                logger.warning(
-                    "Lost/timed-out TMS write for %s (%s); checking reconciliation.",
-                    awb,
-                    action_type,
-                )
+                try:
+                    with self.db.begin_nested():
+                        self.db.add(candidate)
+                        self.db.flush()
+                    record = candidate
+                except IntegrityError:
+                    record = self._select_idempotency_record(logical_key)
+                    if record is None:
+                        raise
+
+            if record.status in {"succeeded", "reconciled"}:
+                return record.response_json or {"status": record.status, "awb": awb}
+
+            # If a prior attempt left status="pending", reconcile with TMS before re-POSTing.
+            if record.attempt_count > 0:
                 reconciled = await self._try_reconcile_shipment(awb, payload, reconcile_fn)
                 if reconciled is not None:
                     record.status = "reconciled"
-                    record.response_json = {"reconciled": True, "awb": awb, "shipment": redact_dict(reconciled)}
+                    record.response_json = {
+                        "reconciled": True,
+                        "awb": awb,
+                        "shipment": redact_dict(reconciled),
+                    }
                     self.db.commit()
                     self._append_timeline(
                         awb,
                         f"{action_type}_reconciled",
                         "tms_reconciler",
-                        f"Reconciled {action_type} via GET /v1/shipments/{awb} after lost HTTP response.",
+                        f"Reconciled prior pending {action_type} via GET /v1/shipments/{awb}.",
                         {"idempotency_key": record.idempotency_key},
                     )
                     return record.response_json
 
-                if attempt + 1 >= self.max_attempts:
-                    raise TmsTransientError(
-                        f"TMS write {action_type} failed after {self.max_attempts} attempts."
-                    ) from exc
-                await self._sleep(self.base_backoff_seconds * (2**attempt))
-                continue
+            headers = {"Idempotency-Key": record.idempotency_key}
+            last_error: Exception | None = None
 
-            if response.status_code == 429:
-                wait_seconds = _parse_retry_after(response.headers.get("Retry-After"))
-                if attempt + 1 >= self.max_attempts:
-                    raise TmsTransientError("TMS write rate limited (429) after retries.")
-                await self._sleep(wait_seconds)
-                continue
-
-            if response.status_code in _TRANSIENT_STATUS_CODES:
-                reconciled = await self._try_reconcile_shipment(awb, payload, reconcile_fn)
-                if reconciled is not None:
-                    record.status = "reconciled"
-                    record.http_status = response.status_code
-                    record.response_json = {"reconciled": True, "awb": awb, "shipment": redact_dict(reconciled)}
-                    self.db.commit()
-                    self._append_timeline(
-                        awb,
-                        f"{action_type}_reconciled",
-                        "tms_reconciler",
-                        f"Reconciled {action_type} after HTTP {response.status_code}.",
-                        {"idempotency_key": record.idempotency_key},
-                    )
-                    return record.response_json
-
-                if attempt + 1 >= self.max_attempts:
-                    raise TmsTransientError(
-                        f"TMS write {action_type} returned HTTP {response.status_code} after retries."
-                    )
-                await self._sleep(self.base_backoff_seconds * (2**attempt))
-                continue
-
-            if 400 <= response.status_code < 500:
-                record.status = "failed_permanent"
-                record.http_status = response.status_code
+            for attempt in range(self.max_attempts):
+                record.attempt_count += 1
                 self.db.commit()
-                raise TmsPermanentError(response.status_code, response.text[:200])
 
-            parsed_body = response.json() if response.content else {"status": "ok"}
-            record.status = "succeeded"
-            record.http_status = response.status_code
-            record.response_json = redact_dict(parsed_body)
-            self.db.commit()
-            self._append_timeline(
-                awb,
-                f"{action_type}_executed",
-                "tms_client",
-                f"Executed TMS {action_type} write-back.",
-                {"idempotency_key": record.idempotency_key, "http_status": response.status_code},
-            )
-            return parsed_body
+                try:
+                    response = await self._request_once(
+                        "POST", endpoint, json_body=payload, extra_headers=headers
+                    )
+                except (httpx.TimeoutException, httpx.TransportError) as exc:
+                    last_error = exc
+                    logger.warning(
+                        "Lost/timed-out TMS write for %s (%s); checking reconciliation.",
+                        awb,
+                        action_type,
+                    )
+                    reconciled = await self._try_reconcile_shipment(awb, payload, reconcile_fn)
+                    if reconciled is not None:
+                        record.status = "reconciled"
+                        record.response_json = {"reconciled": True, "awb": awb, "shipment": redact_dict(reconciled)}
+                        self.db.commit()
+                        self._append_timeline(
+                            awb,
+                            f"{action_type}_reconciled",
+                            "tms_reconciler",
+                            f"Reconciled {action_type} via GET /v1/shipments/{awb} after lost HTTP response.",
+                            {"idempotency_key": record.idempotency_key},
+                        )
+                        return record.response_json
 
-        raise TmsTransientError(f"TMS write failed: {last_error}")
+                    if attempt + 1 >= self.max_attempts:
+                        raise TmsTransientError(
+                            f"TMS write {action_type} failed after {self.max_attempts} attempts."
+                        ) from exc
+                    await self._sleep(self.base_backoff_seconds * (2**attempt))
+                    continue
+
+                if response.status_code == 429:
+                    wait_seconds = _parse_retry_after(response.headers.get("Retry-After"))
+                    if attempt + 1 >= self.max_attempts:
+                        raise TmsTransientError("TMS write rate limited (429) after retries.")
+                    await self._sleep(wait_seconds)
+                    continue
+
+                if response.status_code in _TRANSIENT_STATUS_CODES:
+                    reconciled = await self._try_reconcile_shipment(awb, payload, reconcile_fn)
+                    if reconciled is not None:
+                        record.status = "reconciled"
+                        record.http_status = response.status_code
+                        record.response_json = {"reconciled": True, "awb": awb, "shipment": redact_dict(reconciled)}
+                        self.db.commit()
+                        self._append_timeline(
+                            awb,
+                            f"{action_type}_reconciled",
+                            "tms_reconciler",
+                            f"Reconciled {action_type} after HTTP {response.status_code}.",
+                            {"idempotency_key": record.idempotency_key},
+                        )
+                        return record.response_json
+
+                    if attempt + 1 >= self.max_attempts:
+                        raise TmsTransientError(
+                            f"TMS write {action_type} returned HTTP {response.status_code} after retries."
+                        )
+                    await self._sleep(self.base_backoff_seconds * (2**attempt))
+                    continue
+
+                if 400 <= response.status_code < 500:
+                    record.status = "failed_permanent"
+                    record.http_status = response.status_code
+                    self.db.commit()
+                    raise TmsPermanentError(response.status_code, response.text[:200])
+
+                parsed_body = response.json() if response.content else {"status": "ok"}
+                record.status = "succeeded"
+                record.http_status = response.status_code
+                record.response_json = redact_dict(parsed_body)
+                self.db.commit()
+                self._append_timeline(
+                    awb,
+                    f"{action_type}_executed",
+                    "tms_client",
+                    f"Executed TMS {action_type} write-back.",
+                    {"idempotency_key": record.idempotency_key, "http_status": response.status_code},
+                )
+                return parsed_body
+
+            raise TmsTransientError(f"TMS write failed: {last_error}")
 
     async def schedule_reattempt(self, awb: str, request: ReattemptRequest) -> dict[str, Any]:
         """Schedule a validated IST non-Sunday reattempt idempotently."""

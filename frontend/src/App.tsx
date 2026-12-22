@@ -406,10 +406,10 @@ export default function App() {
             </div>
             <div>
               <h1 className="text-base font-semibold tracking-tight text-slate-900">
-                ResQFlow AI — Operations & Delivery Rescue Console
+                ResQFlow AI — Global-Admin Operations Console
               </h1>
               <p className="text-xs text-slate-500">
-                3-Gate Adaptive Intelligence · Multilingual WhatsApp Recovery · Idempotent TMS Sync
+                Global-Admin View (Not Per-Tenant Isolated) · 3-Gate Adaptive Pipeline · Idempotent TMS Sync
               </p>
             </div>
           </div>
@@ -531,20 +531,26 @@ export default function App() {
                   {metrics?.contacted_count ?? 0} / {metrics?.total_shipments ?? 0}
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  Contact rate: {metrics?.contact_rate_pct ?? 0}%
+                  Contact rate:{" "}
+                  {metrics?.contact_rate_pct !== null && metrics?.contact_rate_pct !== undefined
+                    ? `${metrics.contact_rate_pct}%`
+                    : "N/A"}
                 </div>
               </div>
 
               <div className="rounded-xl border border-slate-200 bg-white p-2.5">
                 <div className="flex items-center justify-between text-[11px] text-slate-500">
-                  <span>Rescued Rate</span>
+                  <span>Actioned / Scheduled</span>
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
                 </div>
                 <div className="mt-0.5 text-lg font-bold text-emerald-700">
-                  {metrics?.rescued_pct ?? 0}%
+                  {metrics?.actioned_pct !== null && metrics?.actioned_pct !== undefined
+                    ? `${metrics.actioned_pct}%`
+                    : "N/A"}
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  {metrics?.rescued_count ?? 0} confirmed recoveries
+                  {metrics?.actioned_count ?? 0} scheduled/actioned · Delivery:{" "}
+                  {metrics?.confirmed_deliveries_count ?? "N/A"}
                 </div>
               </div>
 
@@ -554,9 +560,12 @@ export default function App() {
                   <Clock className="h-3.5 w-3.5 text-slate-400" />
                 </div>
                 <div className="mt-0.5 text-lg font-bold text-slate-900">
-                  {metrics?.median_time_to_resolve_minutes ?? 0} min
+                  {metrics?.median_time_to_resolve_minutes !== null &&
+                  metrics?.median_time_to_resolve_minutes !== undefined
+                    ? `${metrics.median_time_to_resolve_minutes} min`
+                    : "N/A"}
                 </div>
-                <div className="text-[11px] text-slate-500">Target &lt; 120 min</div>
+                <div className="text-[11px] text-slate-500">Excludes no-reply escalations</div>
               </div>
 
               <div className="rounded-xl border border-slate-200 bg-white p-2.5">
@@ -573,12 +582,15 @@ export default function App() {
 
               <div className="rounded-xl border border-slate-200 bg-white p-2.5">
                 <div className="flex items-center justify-between text-[11px] text-slate-500">
-                  <span>Cost / Rescued</span>
+                  <span>Cost / Actioned</span>
                   <IndianRupee className="h-3.5 w-3.5 text-emerald-600" />
                 </div>
                 <div className="mt-0.5 flex items-center gap-2">
                   <span className="text-lg font-bold text-slate-900">
-                    ₹{metrics?.cost_per_rescued_shipment_inr ?? 0}
+                    {metrics?.cost_per_rescued_shipment_inr !== null &&
+                    metrics?.cost_per_rescued_shipment_inr !== undefined
+                      ? `₹${metrics.cost_per_rescued_shipment_inr}`
+                      : "N/A"}
                   </span>
                   <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
                     &lt; ₹10 Target

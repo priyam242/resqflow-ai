@@ -15,7 +15,7 @@ from ..models.conversation import Conversation, Message
 from ..models.patterns import BrandConfig
 from ..models.shipment import Shipment, ShipmentTimelineEvent, utc_now
 from ..safety.guardrails import check_guardrails
-from ..safety.pii import assess_external_ai_privacy, get_safe_logger
+from ..safety.pii import build_allowlisted_llm_representation, get_safe_logger
 from ..schemas.tms import (
     AddressUpdateRequest,
     ReattemptRequest,
@@ -26,7 +26,7 @@ from ..schemas.tms import (
 from ..tms.client import PincodeNotServiceableError, TmsClient, TmsClientError
 from . import templates
 from .language import LanguageCode, detect_language, resolve_initial_language
-from .llm_fallback import call_gemini_fallback
+from .llm_fallback import MIN_LLM_CONFIDENCE, call_gemini_fallback
 from .pattern_kb import lookup_approved_pattern, record_pattern_candidate
 from .rules_engine import RuleMatch, nearest_valid_ist_date, run_rules_engine
 
@@ -340,18 +340,25 @@ class ConversationOrchestrator:
                 )
 
         if match is None:
-            privacy_ok, block_reason = assess_external_ai_privacy(
+            allowlisted, block_reason = build_allowlisted_llm_representation(
                 customer_text,
+                language=lang,
+                reason_code=shipment.reason_code,
+                state=conversation.state,
                 customer_name=shipment.customer_name,
                 address_line1=shipment.address_line1,
-                state=conversation.state,
             )
-            if not privacy_ok:
+            if allowlisted is None:
+                event_name = (
+                    "insufficient_safe_cues_for_llm"
+                    if block_reason == "no_allowlisted_cues"
+                    else "privacy_filter_blocked_llm"
+                )
                 self._add_timeline(
                     shipment,
-                    event_type="privacy_filter_blocked_llm",
+                    event_type=event_name,
                     actor="safety_guardrail",
-                    summary=f"Blocked external AI call for potential PII ({block_reason}).",
+                    summary=f"Skipped external AI call ({block_reason}).",
                     metadata={"reason": block_reason},
                 )
                 reply = templates.clarify_delivery(lang)
@@ -372,6 +379,7 @@ class ConversationOrchestrator:
                 state=conversation.state,
                 known_name=shipment.customer_name,
                 known_address=shipment.address_line1,
+                allowlisted_override=allowlisted,
                 api_key_override=self._llm_api_key,
                 transport=self._llm_transport,
             )
@@ -381,7 +389,12 @@ class ConversationOrchestrator:
                     conversation.estimated_cost_inr + llm_res.cost_inr, 6
                 )
                 extracted = llm_res.extracted
-                if extracted.intent != "clarify" and extracted.confidence >= 0.5:
+                unsafe_polarity = allowlisted.has_negation or allowlisted.has_uncertainty
+                if (
+                    extracted.intent != "clarify"
+                    and extracted.confidence >= MIN_LLM_CONFIDENCE
+                    and not (unsafe_polarity and extracted.intent != "rto")
+                ):
                     resolution_source = "llm"
                     payload: dict[str, Any] = {}
                     val_err: str | None = None
@@ -413,12 +426,10 @@ class ConversationOrchestrator:
                     )
                     record_pattern_candidate(
                         self.db,
-                        raw_text=customer_text,
                         language=lang,
                         proposed_intent=extracted.intent,
                         slots=payload,
-                        known_name=shipment.customer_name,
-                        known_address=shipment.address_line1,
+                        allowlisted_payload=llm_res.allowlisted_payload,
                     )
 
         # Step 3: Deterministic Confirmation & Action Execution.

@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     APP_SECRET_KEY: str = Field(default="", repr=False)
     TMS_WEBHOOK_ENABLED: bool = False
     TMS_WEBHOOK_SECRET: str = Field(default="", repr=False)
+    BACKGROUND_WORKER_ENABLED: bool = False
+    BACKGROUND_POLL_INTERVAL_SECONDS: int = 300
 
     model_config = SettingsConfigDict(
         env_file=".env",

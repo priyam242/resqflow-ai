@@ -209,7 +209,10 @@ def test_ops_metrics_filters_masking_takeover_voice_patterns_and_brands(monkeypa
 
         # 3. Takeover pauses AI replies -> Operator sends message + manual reattempt -> Release
         assert client.post(f"/api/ops/conversations/{cid}/takeover", auth=ops_auth).status_code == 200
-        r_silent = client.post(f"/api/chat/{cid}/customer-reply", json={"text": "Hello?"})
+        r_silent = client.post(
+            f"/api/chat/{cid}/customer-reply", json={"text": "Hello?"}, auth=ops_auth
+        )
+        assert r_silent.status_code == 200
         assert r_silent.json()["messages"] == []
 
         r_op = client.post(

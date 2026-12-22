@@ -41,8 +41,10 @@ Copy-Item .env.example .env
 Key rules:
 - `TMS_BASE_URL` defaults to `https://d2fx6o52qv8n2b.cloudfront.net` in `.env.example` and `render.yaml`.
 - `EVAL_ENABLED` defaults to `false` locally (set `true` on Render for automated judge evaluation). Evaluator endpoints (`/api/eval/*`) remain distinct from Operations auth.
-- `OPS_USERNAME` and `OPS_PASSWORD` enforce server-side HTTP Basic authentication on all `/api/ops/*` endpoints (failing closed with HTTP `503`/`401` when unset or invalid).
-- `TMS_WEBHOOK_ENABLED` defaults to `false` because the TMS sandbox webhook registration contract does not support HMAC signatures (polling reconciliation handles NDR ingestion safely; optional `TMS_WEBHOOK_SECRET` guards `/api/webhooks/tms` when enabled).
+- `OPS_USERNAME` and `OPS_PASSWORD` enforce server-side HTTP Basic authentication on all `/api/ops/*` and `/api/chat/*` endpoints (failing closed with HTTP `503`/`401` when unset or invalid). **Design note:** This is a **global-admin** Operations Console, **not** per-tenant operator isolation.
+- `TMS_WEBHOOK_ENABLED` defaults to `false` because the TMS sandbox webhook registration contract does not support HMAC signatures (optional `TMS_WEBHOOK_SECRET` guards `/api/webhooks/tms` when enabled; in `production`, missing `TMS_WEBHOOK_SECRET` or `TMS_API_KEY` fails closed with `503`).
+- `BACKGROUND_WORKER_ENABLED` defaults to `false`. When `true` in a single-worker deployment (or via `POST /api/ops/maintenance/run`), `scheduler.py` runs NDR polling (for configured `TMS_API_KEY`), 1-reminder escalation, and per-tenant pending `STOP` sync retries (resolving each shipment's matching encrypted tenant key or skipping safely if unavailable). **Important operational limits:** when `BACKGROUND_WORKER_ENABLED=false` or when a free-tier Render instance is sleeping, 30-minute outreach and 60-minute reminders are **not** guaranteed. On Supabase transaction pooling (port `6543`), session-level `pg_try_advisory_lock` is unsafe across pooled transactions, so `run_maintenance_cycle` fails closed (`skipped_unsafe_transaction_pooler_lock`); multi-worker SQLite is also unsupported (`--workers 1` only).
+- **Frontend Build:** `frontend/dist/` is git-ignored and generated during Render deployment by `scripts/render_build.sh` (`npm install && npm run build`), not assumed to exist in Git.
 - In `APP_ENV=production`, startup fails closed unless `DATABASE_URL` (PostgreSQL, non-SQLite), a strong non-default `APP_SECRET_KEY`, `OPS_USERNAME`, and `OPS_PASSWORD` are configured.
 - Never commit `.env`, `.jsonl` customer datasets, `.db` files, or `.zip` archives.
 
@@ -78,12 +80,11 @@ Computed locally via `evaluation/run_eval.py` against an in-memory simulated TMS
 
 ## Known Limitations & Unverified Items
 - Live **TMS sandbox**, **Gemini API**, **Supabase PostgreSQL**, and **Render** deployments remain **unverified**.
-- Scheduled actions (`reattempt`, `address_update`, `prepaid`) indicate **customer-confirmed intents**, not confirmed physical deliveries.
-- `POST /api/chat/{conversation_id}/customer-reply` is currently an unauthenticated simulator endpoint; do not expose it publicly without authorization.
-- External AI privacy filtering uses conservative heuristics on filtered text (not yet a strict allowlist representation), and `GET /api/ops/conversations/{id}` returns raw `m.text` to authenticated ops users.
-- Polling reconciliation (`poll_and_reconcile_ndrs`), reminder sweeps (`process_no_reply_reminders`), and pending `STOP` TMS sync retries (`opted_out_sync_pending`) are not yet scheduled automatically.
-- Concurrent multi-session `TmsIdempotencyRecord` inserts and street-level `line1`/`landmark` address reconciliation need Phase 2 hardening.
-- `frontend/dist` must be rebuilt (`npm run build`) to reflect recent UI auth changes.
+- Scheduled actions (`reattempt`, `address_update`, `prepaid`) indicate **customer-confirmed intents**, not confirmed physical deliveries (`confirmed_deliveries_count` returns `null` / `N/A`).
+- The Operations Console is **global-admin** (`/api/ops/*` and `/api/chat/*` share `OPS_USERNAME`/`OPS_PASSWORD` HTTP Basic auth), **not** per-tenant operator isolation.
+- External AI privacy uses a strict allowlisted cue representation (`build_allowlisted_llm_representation`); unfamiliar idioms without matching cues clarify safely instead of guessing.
+- Background scheduling is off by default (`BACKGROUND_WORKER_ENABLED=false`), Render free-tier instances sleep when idle, SQLite supports 1 worker only, and Supabase port `6543` transaction pooling fails closed on session advisory locks (`skipped_unsafe_transaction_pooler_lock`).
+- Multi-worker PostgreSQL `SELECT ... FOR UPDATE` and `pg_try_advisory_lock` concurrency remain unverified against a live PostgreSQL instance.
 
 ## Render + Supabase PostgreSQL Deployment
 1. Create a Supabase project and copy the **Transaction Pooler (port `6543`)** PostgreSQL connection string.
