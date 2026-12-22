@@ -43,6 +43,12 @@ def _safe_category(value: Any) -> str | None:
 
 def _count_customer_turns(record: dict[str, Any]) -> int:
     """Count customer message turns without reading or storing message content."""
+    explicit_turns = record.get("customer_turns")
+    if isinstance(explicit_turns, list):
+        return len(explicit_turns)
+    if isinstance(explicit_turns, int) and explicit_turns >= 0:
+        return explicit_turns
+
     messages = _first_present(record, ("messages", "turns", "conversation"))
     if isinstance(messages, list):
         count = 0
@@ -56,9 +62,6 @@ def _count_customer_turns(record: dict[str, Any]) -> int:
                 count += 1
         return count
 
-    explicit_turns = record.get("customer_turns")
-    if isinstance(explicit_turns, int) and explicit_turns >= 0:
-        return explicit_turns
     return 0
 
 
@@ -129,8 +132,10 @@ def profile_ndr_events(jsonl_path: Path) -> dict[str, Any]:
             )
             reason_counts[reason or "missing"] += 1
 
+            customer_block = row.get("customer") if isinstance(row.get("customer"), dict) else {}
             language = _safe_category(
                 _first_present(row, ("preferred_language", "language", "lang"))
+                or _first_present(customer_block, ("preferred_language", "language", "lang"))
             )
             if language is None:
                 missing_language_count += 1
@@ -143,7 +148,7 @@ def profile_ndr_events(jsonl_path: Path) -> dict[str, Any]:
             payment_counts[payment_mode or "missing"] += 1
 
             attempt = _safe_category(
-                _first_present(row, ("attempt_number", "attempt", "delivery_attempt"))
+                _first_present(row, ("attempt_number", "attempt_no", "attempt", "delivery_attempt"))
             )
             attempt_counts[attempt or "missing"] += 1
 

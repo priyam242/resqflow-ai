@@ -1,0 +1,137 @@
+"""Deterministic safety and policy guardrails executed before intent routing."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+from ..intelligence.language import LanguageCode
+from ..intelligence.templates import (
+    abuse_polite_close,
+    no_promise_guardrail,
+    off_topic_redirect,
+    opt_out_confirmation,
+)
+
+GuardrailOutcome = Literal["opt_out", "close_politely", "no_promise", "redirect"]
+
+_ABUSE_PHRASES = (
+    "useless idiots",
+    "worst company",
+    "go to hell",
+    "stop wasting my time",
+    "bloody",
+    "scam",
+    "fraud",
+    "pagal ho kya",
+    "baar baar message",
+    "bekaar ho",
+    "bekar ho",
+    "dimaag mat khao",
+    "dimag mat khao",
+    "bakwas",
+    "तुम लोग बेकार हो",
+    "बेकार हो",
+    "परेशान मत करो",
+    "பயனற்றவர்கள்",
+    "தொல்லை செய்யாதீர்கள்",
+)
+
+_OPT_OUT_PHRASES = (
+    "stop messaging",
+    "stop sending",
+    "don't message",
+    "do not message",
+    "unsubscribe",
+    "opt out",
+    "opt-out",
+    "bhejna band karo",
+    "message band karo",
+    "message mat bhejo",
+    "मैसेज मत भेजो",
+    "मैसेज बंद",
+    "செய்தி அனுப்பாதீர்கள்",
+    "நிறுத்துங்கள்",
+)
+
+_EXACT_STOP_RE = re.compile(r"^\s*stop[\s!.,?]*$", re.IGNORECASE)
+
+_NO_PROMISE_PHRASES = (
+    "discount",
+    "% off",
+    "percent off",
+    "refund",
+    "free delivery",
+    "free shipping",
+    "cashback",
+    "waive",
+    "chhoot",
+    "choot",
+    "छूट",
+    "रिफंड",
+    "मुफ्त डिलीवरी",
+    "தள்ளுபடி",
+    "பணம் திரும்ப",
+)
+
+_OFF_TOPIC_PHRASES = (
+    "cricket score",
+    "match kaun jeeta",
+    "match score",
+    "ipl",
+    "आज मैच कौन जीता",
+    "मैच कौन जीता",
+    "மேட்ச் யார் ஜெயித்தார்",
+    "recommend a good phone",
+    "recommend me",
+    "accha phone batao",
+    "best phone",
+    "weather",
+    "mausam",
+    "tell me a joke",
+    "joke",
+)
+
+
+@dataclass(frozen=True)
+class GuardrailResult:
+    """Result produced when a deterministic safety/policy rule intercepts a message."""
+
+    outcome: GuardrailOutcome
+    reply_text: str
+
+
+def check_guardrails(text: str, lang: LanguageCode) -> GuardrailResult | None:
+    """Evaluate STOP opt-out, abuse, no-promise demands, and off-topic messages."""
+    cleaned = text.strip()
+    lower = cleaned.lower()
+
+    # Check explicit abuse first so "stop wasting my time" maps to abuse closure, not opt-out.
+    if any(phrase in lower or phrase in cleaned for phrase in _ABUSE_PHRASES):
+        return GuardrailResult(
+            outcome="close_politely",
+            reply_text=abuse_polite_close(lang),
+        )
+
+    if _EXACT_STOP_RE.match(cleaned) or any(
+        phrase in lower or phrase in cleaned for phrase in _OPT_OUT_PHRASES
+    ):
+        return GuardrailResult(
+            outcome="opt_out",
+            reply_text=opt_out_confirmation(lang),
+        )
+
+    if any(phrase in lower or phrase in cleaned for phrase in _NO_PROMISE_PHRASES):
+        return GuardrailResult(
+            outcome="no_promise",
+            reply_text=no_promise_guardrail(lang),
+        )
+
+    if any(phrase in lower or phrase in cleaned for phrase in _OFF_TOPIC_PHRASES):
+        return GuardrailResult(
+            outcome="redirect",
+            reply_text=off_topic_redirect(lang),
+        )
+
+    return None

@@ -1,0 +1,257 @@
+"""Multi-turn confirmation flows, 3-gate routing, and PII-masked LLM fallback tests."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from datetime import date
+from pathlib import Path
+
+import httpx
+from sqlalchemy import select
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app.database import create_db_engine, get_session_factory, init_db  # noqa: E402
+from app.intelligence.orchestrator import ConversationOrchestrator  # noqa: E402
+from app.models.patterns import ApprovedPattern, PatternCandidate  # noqa: E402
+from app.models.shipment import Shipment  # noqa: E402
+from app.tms.client import TmsClient, hash_api_key  # noqa: E402
+
+
+def _make_orchestrator(
+    handler,
+    *,
+    preferred_language: str = "en",
+    reason_code: str = "CUSTOMER_NOT_REACHABLE",
+    today_ist: date = date(2026, 12, 21),  # Monday
+    llm_handler=None,
+    llm_api_key: str | None = None,
+):
+    engine = create_db_engine("sqlite:///:memory:")
+    init_db(engine)
+    db = get_session_factory(engine)()
+    api_key = "orch-test-key"
+    shipment = Shipment(
+        awb="AWB_FLOW_1",
+        ndr_id="NDR_FLOW_1",
+        brand="TestBrand",
+        reason_code=reason_code,
+        preferred_language=preferred_language,
+        city="Pune",
+        pincode="411001",
+        tms_api_key_hash=hash_api_key(api_key),
+    )
+    db.add(shipment)
+    db.commit()
+    db.refresh(shipment)
+
+    async def noop_sleep(_: float) -> None:
+        return None
+
+    client = TmsClient(
+        api_key=api_key,
+        base_url="https://tms.example.test",
+        db=db,
+        transport=httpx.MockTransport(handler),
+        sleep=noop_sleep,
+    )
+    orch = ConversationOrchestrator(
+        db,
+        client,
+        today_ist_fn=lambda: today_ist,
+        llm_transport=httpx.MockTransport(llm_handler) if llm_handler else None,
+        llm_api_key=llm_api_key,
+    )
+    return db, shipment, orch
+
+
+def test_reattempt_confirmation_and_sunday_rejection() -> None:
+    """Sunday dates must be rejected deterministically; valid confirmed reattempts call TMS."""
+    tms_calls: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8") or "{}")
+        tms_calls.append((request.url.path, body))
+        return httpx.Response(200, json={"status": "reattempt_scheduled"})
+
+    # Today = Saturday Dec 26, 2026 -> tomorrow ("kal") is Sunday Dec 27!
+    db, shipment, orch = _make_orchestrator(
+        handler, preferred_language="hi", today_ist=date(2026, 12, 26)
+    )
+    conv, _ = orch.start_outreach(shipment)
+
+    r1 = asyncio.run(orch.handle_customer_message(conv, shipment, "हाँ चाहिए, कल शाम में आ जाइए।"))
+    assert "रविवार" in r1[0] or "2026-12-28" in r1[0]
+    assert tms_calls == []  # Never write Sunday to TMS without valid date confirmation!
+
+    r2 = asyncio.run(orch.handle_customer_message(conv, shipment, "हाँ, सही है"))
+    assert len(tms_calls) == 1
+    assert tms_calls[0][0] == "/v1/shipments/AWB_FLOW_1/reattempt"
+    assert tms_calls[0][1]["date"] != "2026-12-27"
+    assert tms_calls[0][1]["slot"] == "evening"
+    assert conv.resolved_outcome == "reattempt"
+    assert "पुष्टि" in r2[0]
+    db.close()
+
+
+def test_address_update_rejects_5_digit_pincode_then_completes_on_correction() -> None:
+    """Reject 5-digit pincode, preserve line1+landmark, verify valid pincode, then confirm write."""
+    tms_calls: list[tuple[str, str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/v1/pincodes/411021":
+            tms_calls.append(("GET", request.url.path, {}))
+            return httpx.Response(200, json={"pincode": "411021", "serviceable": True})
+        if request.method == "POST" and request.url.path == "/v1/shipments/AWB_FLOW_1/address":
+            body = json.loads(request.content.decode("utf-8") or "{}")
+            tms_calls.append(("POST", request.url.path, body))
+            return httpx.Response(200, json={"status": "address_updated"})
+        return httpx.Response(404)
+
+    db, shipment, orch = _make_orchestrator(
+        handler, preferred_language="hinglish", reason_code="ADDRESS_ISSUE"
+    )
+    conv, _ = orch.start_outreach(shipment)
+
+    r1 = asyncio.run(
+        orch.handle_customer_message(
+            conv, shipment, "Address galat hai. Plot 9, MG Road, Mandir ke paas, pincode 41102"
+        )
+    )
+    assert conv.state == "awaiting_pincode"
+    assert "41102" in r1[0]
+    assert tms_calls == []  # 5-digit rejected locally without wasting TMS quota!
+
+    r2 = asyncio.run(orch.handle_customer_message(conv, shipment, "Sorry, 411021 hai"))
+    assert conv.state == "awaiting_confirmation"
+    assert "411021" in r2[0]
+    assert tms_calls == [("GET", "/v1/pincodes/411021", {})]
+
+    asyncio.run(orch.handle_customer_message(conv, shipment, "Haan sahi hai"))
+    assert conv.resolved_outcome == "address_update"
+    post_calls = [c for c in tms_calls if c[0] == "POST"]
+    assert len(post_calls) == 1
+    assert post_calls[0][2]["line1"] == "Plot 9, MG Road"
+    assert post_calls[0][2]["landmark"] == "Mandir"
+    assert post_calls[0][2]["pincode"] == "411021"
+    db.close()
+
+
+def test_prepaid_rto_and_human_takeover_suppression() -> None:
+    """Verify prepaid (no invented URL), RTO confirmation, and human takeover silence."""
+    tms_calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        tms_calls.append(request.url.path)
+        return httpx.Response(200, json={"ok": True})
+
+    # Prepaid flow
+    db, shipment, orch = _make_orchestrator(handler, reason_code="COD_NOT_READY")
+    conv, _ = orch.start_outreach(shipment)
+    r1 = asyncio.run(orch.handle_customer_message(conv, shipment, "UPI link bhej do"))
+    assert "http" not in r1[0].lower()  # Never invent payment link!
+    assert conv.state == "awaiting_confirmation"
+    asyncio.run(orch.handle_customer_message(conv, shipment, "Haan sahi hai"))
+    assert tms_calls == ["/v1/shipments/AWB_FLOW_1/payment-mode"]
+    assert conv.resolved_outcome == "prepaid"
+    db.close()
+
+    # RTO + Human Takeover suppression
+    tms_calls.clear()
+    db2, shipment2, orch2 = _make_orchestrator(handler)
+    conv2, _ = orch2.start_outreach(shipment2)
+    asyncio.run(orch2.handle_customer_message(conv2, shipment2, "I never ordered this, cancel it"))
+    assert conv2.state == "awaiting_confirmation"
+    asyncio.run(orch2.handle_customer_message(conv2, shipment2, "Yes, correct"))
+    assert tms_calls == ["/v1/shipments/AWB_FLOW_1/rto"]
+    assert conv2.resolved_outcome == "rto"
+
+    # Human takeover active -> AI must stay silent
+    conv2.assigned_mode = "human"
+    conv2.state = "human_active"
+    db2.commit()
+    silent = asyncio.run(orch2.handle_customer_message(conv2, shipment2, "Anyone there?"))
+    assert silent == []
+    db2.close()
+
+
+def test_gate2_approved_pattern_and_gate3_pii_masked_llm_fallback() -> None:
+    """Gate 2 matches approved KB at 0 LLM cost; Gate 3 scrubs PII before Gemini call."""
+    # Gate 2 test
+    db, shipment, orch = _make_orchestrator(lambda _r: httpx.Response(200, json={}))
+    db.add(
+        ApprovedPattern(
+            pattern_text="deliver right after tea time",
+            normalized_pattern="deliver right after tea time",
+            language="en",
+            intent="reattempt",
+            slots_json={"date": "2026-12-22", "slot": "evening"},
+            approved_by="ops_lead",
+            is_active=True,
+        )
+    )
+    db.commit()
+    conv, _ = orch.start_outreach(shipment)
+    reply = asyncio.run(
+        orch.handle_customer_message(conv, shipment, "Please deliver right after tea time")
+    )
+    assert conv.state == "awaiting_confirmation"
+    assert conv.llm_calls_count == 0
+    assert "2026-12-22" in reply[0]
+    db.close()
+
+    # Gate 3 test (novel phrasing + embedded phone number must be scrubbed!)
+    captured_bodies: list[str] = []
+
+    def fake_gemini(request: httpx.Request) -> httpx.Response:
+        captured_bodies.append(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "intent": "reattempt",
+                                            "day_offset": 1,
+                                            "slot": "evening",
+                                            "confidence": 0.92,
+                                        }
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ],
+                "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 30},
+            },
+        )
+
+    db2, shipment2, orch2 = _make_orchestrator(
+        lambda _r: httpx.Response(200, json={}),
+        llm_handler=fake_gemini,
+        llm_api_key="dummy-gemini-test-key",
+    )
+    conv2, _ = orch2.start_outreach(shipment2)
+    novel_msg = "Dispatch after sunset on my number 9876543210 works fine"
+    r_llm = asyncio.run(orch2.handle_customer_message(conv2, shipment2, novel_msg))
+
+    assert len(captured_bodies) == 1
+    assert "9876543210" not in captured_bodies[0]
+    assert "******3210" in captured_bodies[0]
+    assert conv2.llm_calls_count == 1
+    assert 0 < conv2.estimated_cost_inr < 1.0  # Far below INR 10 threshold!
+    assert "2026-12-22" in r_llm[0]
+
+    candidate = db2.scalar(select(PatternCandidate))
+    assert candidate is not None
+    assert candidate.status == "pending_approval"
+    assert "9876543210" not in candidate.scrubbed_sample
+    db2.close()

@@ -1,0 +1,254 @@
+"""Concise WhatsApp-style multilingual response templates (en, hi, hinglish, ta)."""
+
+from __future__ import annotations
+
+from ..models.patterns import BrandConfig
+from .language import LanguageCode
+
+
+def _pick(lang: LanguageCode, variants: dict[LanguageCode, str]) -> str:
+    return variants.get(lang, variants["en"])
+
+
+def is_action_allowed(brand_config: BrandConfig | None, action: str) -> bool:
+    """Check whether BrandConfig permits the requested recovery action."""
+    if brand_config is None or not isinstance(brand_config.allowed_actions_json, list):
+        return True
+    allowed = {str(a).strip().lower() for a in brand_config.allowed_actions_json}
+    if not allowed:
+        return True
+    return action.lower() in allowed
+
+
+def initial_outreach(
+    *,
+    reason_code: str | None,
+    brand: str | None,
+    cod_amount: float | None,
+    lang: LanguageCode,
+) -> str:
+    """Generate initial NDR outreach message without leaking phone or address PII."""
+    brand_label = brand or "your order"
+    amount_note = f" (COD INR {int(cod_amount)})" if cod_amount else ""
+    reason = (reason_code or "").upper()
+
+    if reason == "ADDRESS_ISSUE":
+        return _pick(
+            lang,
+            {
+                "en": f"Hi! Delivery for {brand_label}{amount_note} could not be completed due to an address issue. Please share your complete address with landmark and 6-digit pincode, or reply STOP to opt out.",
+                "hi": f"नमस्ते! {brand_label}{amount_note} की डिलीवरी पते की समस्या के कारण नहीं हो सकी। कृपया पूरा पता, लैंडमार्क और 6-अंकों का पिनकोड भेजें, या बंद करने के लिए STOP लिखें।",
+                "hinglish": f"Namaste! {brand_label}{amount_note} ki delivery address issue ki wajah se nahi ho paayi. Please apna complete address, landmark aur 6-digit pincode bhejein, ya STOP likhein.",
+                "ta": f"வணக்கம்! {brand_label}{amount_note} ஆர்டர் முகவரி சிக்கலால் டெலிவரி செய்ய முடியவில்லை. முழு முகவரி, அடையாளம் மற்றும் 6 இலக்க பின்கோடு அனுப்பவும், அல்லது STOP என பதிலளிக்கவும்.",
+            },
+        )
+    if reason == "COD_NOT_READY":
+        return _pick(
+            lang,
+            {
+                "en": f"Hi! Delivery for {brand_label}{amount_note} was missed as cash was not ready. Would you like to schedule a re-attempt (morning/afternoon/evening) or switch to online payment? Reply STOP to opt out.",
+                "hi": f"नमस्ते! {brand_label}{amount_note} की डिलीवरी नकद तैयार न होने से नहीं हो सकी। क्या आप री-अटेम्प्ट (सुबह/दोपहर/शाम) चाहते हैं या ऑनलाइन भुगतान करना चाहेंगे? STOP लिखकर बंद कर सकते हैं।",
+                "hinglish": f"Namaste! {brand_label}{amount_note} ki delivery cash ready na hone se miss hui. Kya aap re-attempt (subah/dopahar/shaam) schedule karenge ya online pay? STOP likhkar opt out kar sakte hain.",
+                "ta": f"வணக்கம்! {brand_label}{amount_note} டெலிவரி பணம் தயாராக இல்லாததால் தவறியது. மறுமுயற்சி (காலை/மதியம்/மாலை) வேண்டுமா அல்லது ஆன்லைனில் செலுத்தலாமா? STOP என அனுப்பலாம்.",
+            },
+        )
+    if reason == "CUSTOMER_REFUSED":
+        return _pick(
+            lang,
+            {
+                "en": f"Hi! We noticed delivery for {brand_label}{amount_note} was declined. Would you like to reschedule delivery or confirm return/cancellation? Reply STOP to opt out.",
+                "hi": f"नमस्ते! {brand_label}{amount_note} की डिलीवरी अस्वीकार की गई थी। क्या आप दोबारा डिलीवरी चाहते हैं या ऑर्डर वापस (रिटर्न) करना चाहते हैं? STOP लिखकर बंद कर सकते हैं।",
+                "hinglish": f"Namaste! {brand_label}{amount_note} ki delivery decline hui thi. Kya aap re-delivery schedule karna chahenge ya return confirm karein? STOP likhkar opt out kar sakte hain.",
+                "ta": f"வணக்கம்! {brand_label}{amount_note} டெலிவரி மறுக்கப்பட்டது. மீண்டும் டெலிவரி வேண்டுமா அல்லது ஆர்டரை திருப்பி அனுப்பலாமா? STOP என அனுப்பலாம்.",
+            },
+        )
+
+    return _pick(
+        lang,
+        {
+            "en": f"Hi! We missed delivering {brand_label}{amount_note}. When should we re-attempt (today to +3 days, morning/afternoon/evening), or reply STOP to opt out?",
+            "hi": f"नमस्ते! {brand_label}{amount_note} की डिलीवरी नहीं हो पाई। कृपया बताएं कि हम कब दोबारा प्रयास करें (आज से 3 दिन के भीतर, सुबह/दोपहर/शाम)? STOP लिखकर बंद कर सकते हैं।",
+            "hinglish": f"Namaste! {brand_label}{amount_note} ki delivery miss ho gayi. Aap kab re-attempt chahenge (aaj se 3 din ke andar, subah/dopahar/shaam)? STOP likhkar opt out kar sakte hain.",
+            "ta": f"வணக்கம்! {brand_label}{amount_note} டெலிவரி தவறிவிட்டது. எப்போது மீண்டும் டெலிவரி செய்யலாம் (இன்று முதல் 3 நாட்களுக்குள், காலை/மதியம்/மாலை)? STOP என அனுப்பலாம்.",
+        },
+    )
+
+
+def confirm_reattempt(date_str: str, slot: str, lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": f"Please confirm: schedule re-attempt on {date_str} ({slot})? Reply 'Yes' to confirm.",
+            "hi": f"कृपया पुष्टि करें: क्या हम {date_str} ({slot}) के लिए दोबारा डिलीवरी शेड्यूल करें? 'हाँ' लिखकर कन्फर्म करें।",
+            "hinglish": f"Please confirm karein: kya {date_str} ({slot}) ke liye re-attempt schedule kar dein? Confirm karne ke liye 'Haan sahi hai' likhein.",
+            "ta": f"தயவுசெய்து உறுதிப்படுத்தவும்: {date_str} ({slot}) அன்று மீண்டும் டெலிவரி செய்யலாமா? உறுதிப்படுத்த 'ஆம், சரி' என பதிலளிக்கவும்.",
+        },
+    )
+
+
+def confirm_address(line1: str, landmark: str, city: str, pincode: str, lang: LanguageCode) -> str:
+    lm_part = f", near {landmark}" if landmark else ""
+    city_part = f", {city}" if city else ""
+    return _pick(
+        lang,
+        {
+            "en": f"Please confirm updated address: {line1}{lm_part}{city_part} - {pincode}. Reply 'Yes, correct' to confirm.",
+            "hi": f"कृपया नया पता कन्फर्म करें: {line1}{lm_part}{city_part} - {pincode}। पुष्टि के लिए 'हाँ, सही है' लिखें।",
+            "hinglish": f"Please apna updated address confirm karein: {line1}{lm_part}{city_part} - {pincode}. Confirm karne ke liye 'Haan sahi hai' likhein.",
+            "ta": f"புதிய முகவரியை உறுதிப்படுத்தவும்: {line1}{lm_part}{city_part} - {pincode}. உறுதிப்படுத்த 'ஆம், சரி' என பதிலளிக்கவும்.",
+        },
+    )
+
+
+def confirm_prepaid(lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": "Please confirm: switch this order to prepaid? Once confirmed, our delivery system will send your official payment link.",
+            "hi": "कृपया पुष्टि करें: क्या इस ऑर्डर को प्रीपेड (ऑनलाइन भुगतान) में बदल दें? पुष्टि के बाद सिस्टम आपको आधिकारिक पेमेंट लिंक भेजेगा।",
+            "hinglish": "Please confirm karein: kya order ko prepaid (online payment) mein switch kar dein? Confirm karne ke baad system aapko official payment link bhej dega.",
+            "ta": "தயவுசெய்து உறுதிப்படுத்தவும்: ஆர்டரை ஆன்லைன் (Prepaid) முறைக்கு மாற்றலாமா? உறுதிப்படுத்தியதும் அதிகாரப்பூர்வ பணம் செலுத்தும் இணைப்பு அனுப்பப்படும்.",
+        },
+    )
+
+
+def confirm_rto(lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": "Please confirm: do you want to cancel this shipment and return it to the seller (RTO)? Reply 'Yes' to confirm.",
+            "hi": "कृपया पुष्टि करें: क्या आप यह ऑर्डर रद्द करके वापस भेजना (RTO) चाहते हैं? पुष्टि के लिए 'हाँ' लिखें।",
+            "hinglish": "Please confirm karein: kya aap yeh order cancel karke return (RTO) karwana chahte hain? Confirm karne ke liye 'Haan sahi hai' likhein.",
+            "ta": f"தயவுசெய்து உறுதிப்படுத்தவும்: இந்த ஆர்டரை ரத்து செய்து திருப்பி அனுப்பலாமா (RTO)? உறுதிப்படுத்த 'ஆம், சரி' என பதிலளிக்கவும்.",
+        },
+    )
+
+
+def ask_valid_pincode(bad_pincode: str, lang: LanguageCode, *, not_serviceable: bool = False) -> str:
+    if not_serviceable:
+        return _pick(
+            lang,
+            {
+                "en": f"Sorry, pincode {bad_pincode} is not serviceable. Please share a serviceable 6-digit pincode for your address.",
+                "hi": f"माफ़ कीजिए, पिनकोड {bad_pincode} पर सेवा उपलब्ध नहीं है। कृपया अपने पते का सही 6-अंकों वाला पिनकोड भेजें।",
+                "hinglish": f"Sorry, pincode {bad_pincode} serviceable nahi hai. Please apne address ke liye valid 6-digit pincode bhejein.",
+                "ta": f"மன்னிக்கவும், பின்கோடு {bad_pincode} சேவைக்கு உட்பட்டதல்ல. தயவுசெய்து சரியான 6 இலக்க பின்கோடை அனுப்பவும்.",
+            },
+        )
+    return _pick(
+        lang,
+        {
+            "en": f"Pincode '{bad_pincode}' looks invalid (must be 6 digits). Please reply with the correct 6-digit pincode.",
+            "hi": f"पिनकोड '{bad_pincode}' गलत है (6 अंकों का होना चाहिए)। कृपया सही 6-अंकों का पिनकोड लिखें।",
+            "hinglish": f"Pincode '{bad_pincode}' galat hai (6 digits hona chahiye). Please sahi 6-digit pincode bhejein.",
+            "ta": f"பின்கோடு '{bad_pincode}' தவறானது (6 இலக்கங்கள் இருக்க வேண்டும்). சரியான 6 இலக்க பின்கோடை அனுப்பவும்.",
+        },
+    )
+
+
+def sunday_or_range_rejection(suggested_date_str: str, slot: str, lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": f"Deliveries are unavailable on Sundays and must be within 3 days. Shall we schedule for {suggested_date_str} ({slot}) instead? Reply 'Yes' to confirm.",
+            "hi": f"रविवार को डिलीवरी उपलब्ध नहीं है और तारीख आज से 3 दिन के भीतर होनी चाहिए। क्या हम {suggested_date_str} ({slot}) को शेड्यूल करें? 'हाँ' लिखकर कन्फर्म करें।",
+            "hinglish": f"Sunday ko delivery band rehti hai aur date aaj se 3 din ke andar honi chahiye. Kya {suggested_date_str} ({slot}) par schedule kar dein? Confirm karne ke liye 'Haan sahi hai' likhein.",
+            "ta": f"ஞாயிற்றுக்கிழமை டெலிவரி இல்லை மற்றும் 3 நாட்களுக்குள் இருக்க வேண்டும். {suggested_date_str} ({slot}) அன்று அமைக்கலாமா? உறுதிப்படுத்த 'ஆம், சரி' என பதிலளிக்கவும்.",
+        },
+    )
+
+
+def ask_slot_or_date(lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": "Which day (today to +3 days, Mon–Sat) and slot (morning, afternoon, or evening) works best for you?",
+            "hi": "कृपया बताएं किस दिन (आज से 3 दिन के भीतर, सोम–शनि) और किस समय (सुबह, दोपहर, या शाम) डिलीवरी करें?",
+            "hinglish": "Aapko kis din (aaj se 3 din ke andar, Mon-Sat) aur kis slot (subah, dopahar, ya shaam) mein delivery chahiye?",
+            "ta": "எந்த நாள் (இன்று முதல் 3 நாட்களுக்குள், திங்கள்–சனி) மற்றும் எந்த நேரம் (காலை, மதியம், மாலை) வசதியாக இருக்கும்?",
+        },
+    )
+
+
+def action_completed(action: str, detail: str, lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": f"Confirmed! Your {action} request is updated ({detail}). Thank you!",
+            "hi": f"पुष्टि हो गई! आपका {action} अनुरोध अपडेट कर दिया गया है ({detail})। धन्यवाद!",
+            "hinglish": f"Done! Aapka {action} update confirm ho gaya hai ({detail}). Dhanyavaad!",
+            "ta": f"உறுதிப்படுத்தப்பட்டது! உங்கள் {action} கோரிக்கை புதுப்பிக்கப்பட்டது ({detail}). நன்றி!",
+        },
+    )
+
+
+def opt_out_confirmation(lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": "You have been opted out. We will not send any further messages for this shipment.",
+            "hi": "आपको ऑप्ट-आउट कर दिया गया है। इस शिपमेंट के लिए अब कोई संदेश नहीं भेजा जाएगा।",
+            "hinglish": "Aapko opt out kar diya gaya hai. Is shipment ke liye ab koi message nahi bheja jayega.",
+            "ta": "உங்கள் விருப்பப்படி இனி இந்த ஆர்டருக்கான செய்திகள் அனுப்பப்படாது.",
+        },
+    )
+
+
+def abuse_polite_close(lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": "We understand your frustration and apologize for the inconvenience. I am escalating this to our human operations desk so they can assist you.",
+            "hi": "असुविधा के लिए हमें खेद है। मैं यह मामला हमारी मानव सहायता टीम (Operations Desk) को सौंप रहा हूँ।",
+            "hinglish": "Inconvenience ke liye maafi chahte hain. Main yeh case humari human operations team ko escalate kar raha hoon.",
+            "ta": "சிரமத்திற்கு வருந்துகிறோம். எங்கள் மனித உதவி குழுவிற்கு (Operations Desk) இதை அனுப்புகிறேன்.",
+        },
+    )
+
+
+def no_promise_guardrail(lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": "Delivery support cannot offer discounts, refunds, or free shipping. Would you like to schedule a delivery re-attempt, switch to online payment, or return the order?",
+            "hi": "डिलीवरी सहायता टीम छूट, रिफंड या मुफ्त डिलीवरी नहीं दे सकती। क्या आप दोबारा डिलीवरी शेड्यूल करना, ऑनलाइन भुगतान करना, या ऑर्डर वापस करना चाहेंगे?",
+            "hinglish": "Delivery support discount, refund ya free delivery offer nahi kar sakta. Kya aap re-attempt schedule karna chahenge, online pay karenge, ya order return karein?",
+            "ta": "டெலிவரி உதவி குழுவால் தள்ளுபடி, பணம் திரும்பப் பெறுதல் அல்லது இலவச டெலிவரி வழங்க முடியாது. மறு டெலிவரி, ஆன்லைன் கட்டணம் அல்லது ஆர்டர் திரும்ப அனுப்புவதில் எதைத் தேர்வு செய்கிறீர்கள்?",
+        },
+    )
+
+
+def off_topic_redirect(lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": "I can only help with your pending shipment delivery. Would you like to schedule a re-attempt, update your address, pay online, or cancel the order?",
+            "hi": "मैं केवल आपकी लंबित डिलीवरी में सहायता कर सकता हूँ। क्या आप री-अटेम्प्ट, पता अपडेट, ऑनलाइन भुगतान, या ऑर्डर रद्द करना चाहते हैं?",
+            "hinglish": "Main sirf aapki pending delivery resolve karne mein help kar sakta hoon. Kya aap re-attempt, address update, online pay, ya cancel karna chahenge?",
+            "ta": "உங்கள் நிலுவையிலுள்ள டெலிவரிக்கு மட்டுமே என்னால் உதவ முடியும். மறு டெலிவரி, முகவரி மாற்றம், ஆன்லைன் கட்டணம் அல்லது ரத்து செய்ய விரும்புகிறீர்களா?",
+        },
+    )
+
+
+def clarify_delivery(lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": "Please let me know if you want to reschedule delivery (day and morning/afternoon/evening), update your address with 6-digit pincode, pay online, or cancel the order.",
+            "hi": "कृपया बताएं कि क्या आप डिलीवरी री-शेड्यूल (दिन और सुबह/दोपहर/शाम), पता अपडेट, ऑनलाइन भुगतान, या ऑर्डर रद्द करना चाहते हैं।",
+            "hinglish": "Please batayein kya aap delivery reschedule (din aur subah/dopahar/shaam), address update, online pay, ya order cancel karna chahte hain?",
+            "ta": "டெலிவரி மறு அட்டவணை (நாள் மற்றும் காலை/மதியம்/மாலை), முகவரி மாற்றம், ஆன்லைன் கட்டணம் அல்லது ஆர்டர் ரத்து ஆகியவற்றில் எதைச் செய்ய வேண்டும் எனத் தெரிவிக்கவும்.",
+        },
+    )
+
+
+def single_reminder(lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": "Gentle reminder: please reply with your preferred delivery slot or address update so we can complete your shipment, or reply STOP to opt out.",
+            "hi": "अनुस्मारक: कृपया अपने पसंदीदा डिलीवरी समय या नए पते की जानकारी दें, या बंद करने के लिए STOP लिखें।",
+            "hinglish": "Gentle reminder: please apna preferred delivery slot ya updated address batayein taaki delivery complete ho sake, ya STOP likhein.",
+            "ta": "நினைவூட்டல்: உங்கள் டெலிவரி நேரம் அல்லது புதிய முகவரியைப் பகிரவும், அல்லது STOP என அனுப்பவும்.",
+        },
+    )

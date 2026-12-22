@@ -1,6 +1,6 @@
 # ResQFlow AI — Architecture Specification
 
-> **Status Legend:** Every component below is explicitly labeled **Implemented (Phase 1)** or **Planned (Future Phases)**. Only the FastAPI skeleton, Pydantic Settings config, `GET /api/health`, and local `scripts/profile_pilot.py` exist in Phase 1.
+> **Status Legend:** Every component below reflects local prototype code (incomplete checkpoint — **not** production-ready). Automated tests run against **mocked TMS/Gemini transports and SQLite**; real **TMS sandbox, Gemini API, Supabase PostgreSQL, and Render** integrations remain **unverified**. Scheduled reattempts/actions represent customer-confirmed intents, **not** confirmed deliveries. See `README.md` for known security, privacy, scheduling, and concurrency limitations.
 
 ## 1. Adaptive Intelligence Pipeline (Planned)
 
@@ -29,11 +29,16 @@ flowchart TD
 | FastAPI App & Health | `backend/app/main.py`, `backend/app/api/health.py` | **Implemented (Phase 1)** | App factory, CORS setup, `GET /api/health` returning `{"status": "ok", "service": "resqflow-ai"}` |
 | Settings Config | `backend/app/config.py` | **Implemented (Phase 1)** | Pydantic Settings with safe defaults and `repr=False` on secret fields |
 | Dataset Profiler | `scripts/profile_pilot.py` | **Implemented (Phase 1)** | Streaming non-PII JSONL aggregate profiler for local pilot packs |
-| Safety & Consent | `backend/app/safety/` | **Planned** | `STOP` opt-out, PII masking, IST date/pincode/slot validation, abuse & off-topic guards |
-| Adaptive Intelligence | `backend/app/intelligence/` | **Planned** | 3-gate pipeline (Python rules -> Approved pattern KB -> PII-masked Gemini fallback + Pydantic) |
-| TMS Client | `backend/app/tms/` | **Planned** | Bearer auth, 30 req/min limiter, `Retry-After`, backoff, `Idempotency-Key`, polling reconciliation |
-| Models & Services | `backend/app/models/`, `services/`, `schemas/` | **Planned** | SQLAlchemy 2 ORM models, confirmation engine, ops takeover, pattern approval service |
-| Frontend Console | `frontend/` | **Planned** | React + TypeScript + Vite + Tailwind ops console & pattern approval UI |
+| PII Masking & Safe Logging | `backend/app/safety/pii.py` | **Implemented (Phase 2)** | Phone/name/address/Bearer token masking and automatic log scrubbing filter |
+| Database & ORM Models | `backend/app/database.py`, `backend/app/models/` | **Implemented (Phase 2)** | SQLAlchemy 2 engine (PostgreSQL / SQLite) and 8 ORM tables incl. `TmsIdempotencyRecord` & `ApprovedPattern` |
+| TMS Schemas & Validators | `backend/app/schemas/tms.py` | **Implemented (Phase 2)** | Pydantic v2 payloads + deterministic IST (`Asia/Kolkata`) date & 6-digit pincode rules |
+| TMS Client & Limiter | `backend/app/tms/client.py`, `rate_limiter.py` | **Implemented (Phase 2)** | 30 req/min/key limiter, `Retry-After` & backoff, pincode check, persisted `Idempotency-Key` & lost-response reconciliation |
+| NDR Ingestion & Webhook | `backend/app/services/ndr_ingestion.py`, `api/webhooks.py` | **Implemented (Phase 2)** | Idempotent `POST /api/webhooks/tms` and paginated polling reconciliation |
+| Safety & Consent Gates | `backend/app/safety/guardrails.py`, `services/reminders.py` | **Implemented (Phase 3)** | `STOP` opt-out flow, abuse polite close, `no_promise`, off-topic redirect, 1-reminder -> ops escalation |
+| Adaptive Intelligence | `backend/app/intelligence/` | **Implemented (Phase 3)** | Dynamic `en`/`hi`/`hinglish`/`ta` detection, 3-gate pipeline (rules -> KB -> PII-masked Gemini), confirmation orchestrator |
+| Eval API & Harness | `backend/app/api/eval_routes.py`, `evaluation/run_eval.py` | **Implemented (Phase 3)** | Env-flagged `/api/eval/*` judge endpoints & 300-conversation simulated-TMS harness |
+| Ops API & Frontend Console | `backend/app/api/ops_routes.py`, `chat_routes.py`, `frontend/` | **Implemented (Phase 4)** | Real SQL metrics, masked queue, Human Takeover, Voice IVR fallback, live sandbox bootstrapper, Pattern KB & Brand UI, single-origin static SPA serving |
+| Cloud Deployment | `render.yaml`, `scripts/render_build.sh`, `backend/app/database.py` | **Implemented (Phase 5)** | Render single-origin free-tier blueprint, LF build script, Supabase port 6543 PgBouncer `prepare_threshold=None` & SSL |
 
 ## 3. Proposed Data Flow (Planned)
 1. **NDR Ingestion & Outreach:** Polling worker queries TMS (`next_page` pagination) for failed COD shipments and initiates outreach within 30 minutes.

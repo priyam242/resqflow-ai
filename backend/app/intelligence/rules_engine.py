@@ -1,0 +1,387 @@
+"""Gate 1: Context-aware deterministic Python rules for multilingual intent & slot extraction."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from ..schemas.tms import SlotType, validate_ist_reattempt_date
+
+IST_TZ = ZoneInfo("Asia/Kolkata")
+
+_PINCODE_TOKEN_RE = re.compile(r"\b(\d{5,6})\b")
+_ISO_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+
+_DELIVERY_NEGATION_RE = re.compile(
+    r"(?:"
+    r"\b(?:do\s+not|don't|dont|never|cannot|can't|cant|won't|wont)\b(?:\s+\w+){0,3}\s+\b(?:send|deliver|delivery|attempt|reattempt|come|today|tomorrow|morning|afternoon|evening|\d{4}-\d{2}-\d{2})\b|"
+    r"\b(?:not\s+on|no\s+delivery)\b|"
+    r"\b(?:today|tomorrow|aaj|kal|parso|morning|afternoon|evening|subah|dopahar|shaam|sham)\b[^,।;.]{0,20}\b(?:mat|na\s+(?:bhej|aana|deliver)|nahi\s+(?:bhej|aana|deliver|karna)|not)\b|"
+    r"\b(?:mat|nahi|nahin|na)\s+(?:bhej\w*|deliver\w*|aana|aao|karna|kardo|rakhna|bhejiye)\b|"
+    r"\b(?:bhej\w*|deliver\w*|delivery|aana)\s+(?:mat|nahi|nahin)\b|"
+    r"(?:मत\s*(?:भेज\w*|आना|आइए|करना|करो|दीजिए)|(?:भेज\w*|डिलीवरी|आना)\s*मत)|"
+    r"(?:आज|कल|परसों|सुबह|दोपहर|शाम)[^,।;.]{0,20}(?:मत|नहीं\s*(?:भेज\w*|आना|चाहिए))|"
+    r"(?:அனுப்பாதீர்கள்|வராதீர்கள்|பண்ணாதீர்கள்|அனுப்ப\s*வேண்டாம்)"
+    r")",
+    re.IGNORECASE,
+)
+
+_AMBIGUOUS_DELIVERY_RE = re.compile(
+    r"(?:"
+    r"\b(?:maybe|not\s+sure|unsure|confused|shayad)\b|"
+    r"\b(?:or\s+not|ya\s+nahi|ya\s+na)\b|"
+    r"\b(?:today|tomorrow|aaj|kal|parso)\s+(?:or|ya)\s+(?:today|tomorrow|aaj|kal|parso)\b|"
+    r"शायद|या नहीं|நிச்சயமில்லை"
+    r")",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_RTO_VERB_RE = re.compile(
+    r"(?:"
+    r"\b(?:cancel|return|rto|wapas|never\s+ordered|didn't\s+order|did\s+not\s+order|not\s+ordered)\b|"
+    r"ऑर्डर नहीं किया|वापस|रद्द|ஆர்டர் செய்யவில்லை|திருப்பி|ரத்து"
+    r")",
+    re.IGNORECASE,
+)
+
+_AFFIRMATIVE_EXACT = {
+    "yes",
+    "yes correct",
+    "correct",
+    "ok",
+    "okay",
+    "sure",
+    "confirm",
+    "confirmed",
+    "yep",
+    "yeah",
+    "go ahead",
+    "haan",
+    "han",
+    "haan sahi hai",
+    "sahi hai",
+    "theek hai",
+    "thik hai",
+    "kar do",
+    "kardo",
+    "haan kar do",
+    "हाँ",
+    "हाँ सही है",
+    "सही है",
+    "ठीक है",
+    "बिल्कुल",
+    "जी हाँ",
+    "जी",
+    "ஆம்",
+    "ஆம் சரி",
+    "சரி",
+    "ஓகே",
+}
+
+_NEGATIVE_EXACT = {
+    "no",
+    "nope",
+    "wrong",
+    "nahi",
+    "nahin",
+    "galat",
+    "नहीं",
+    "गलत",
+    "இல்லை",
+    "தவறு",
+}
+
+_RTO_PHRASES = (
+    "never ordered",
+    "didn't order",
+    "did not order",
+    "not ordered",
+    "cancel it",
+    "cancel order",
+    "cancel my order",
+    "don't want",
+    "do not want",
+    "return it",
+    "send it back",
+    "send back",
+    "rto",
+    "order hi nahi kiya",
+    "maine order nahi kiya",
+    "nahi chahiye",
+    "wapas le jao",
+    "cancel karo",
+    "cancel kardo",
+    "ऑर्डर नहीं किया",
+    "नहीं चाहिए",
+    "वापस ले जाइए",
+    "रद्द कर दें",
+    "ஆர்டர் செய்யவில்லை",
+    "வேண்டாம்",
+    "திருப்பி அனுப்புங்கள்",
+    "ரத்து செய்யவும்",
+)
+
+_PREPAID_PHRASES = (
+    "pay online",
+    "online pay",
+    "online payment",
+    "upi",
+    "payment link",
+    "prepaid",
+    "link bhej",
+    "ऑनलाइन भुगतान",
+    "ऑनलाइन पे",
+    "ஆன்லைனில் செலுத்தலாமா",
+    "ஆன்லைன்",
+)
+
+_ADDRESS_MARKERS = (
+    "address",
+    "pata",
+    "पता",
+    "முகவரி",
+    "house no",
+    "flat",
+    "plot",
+    "sector",
+    "road",
+    "street",
+    "gali",
+    "nagar",
+    "colony",
+    "landmark",
+    "ke paas",
+    "के पास",
+    "அருகில்",
+    "pincode",
+    "pin code",
+    "पिनकोड",
+    "பின்கோடு",
+)
+
+_LEADING_ADDR_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"the address is wrong\.?\s*(?:it is|new address is)?|"
+    r"address is wrong\.?\s*(?:it is)?|"
+    r"my address is|"
+    r"full address\s*:?|"
+    r"house no(?:\.| number)? is missing\.?|"
+    r"address galat hai\.?|"
+    r"ghar ka number missing tha\.?|"
+    r"mera address(?: hai)?|"
+    r"nava? address|"
+    r"naya pata|"
+    r"पता गलत है[।.]?|"
+    r"मेरा पता\s*:?|"
+    r"முகவரி தவறு[।.]?|"
+    r"என் முகவரி\s*:?"
+    r")\s*",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class RuleMatch:
+    """Structured output returned by Gate 1 deterministic Python rules."""
+
+    intent: str
+    payload: dict[str, Any] = field(default_factory=dict)
+    validation_error: str | None = None
+    suggested_date: str | None = None
+
+
+def _normalize_for_match(text: str) -> str:
+    cleaned = re.sub(r"[^\w\s\u0900-\u097F\u0B80-\u0BFF]", " ", text.lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def nearest_valid_ist_date(target: date, today_ist: date) -> date:
+    """Clamp target into today_ist..today_ist+3 and step forward/back off Sundays."""
+    clamped = max(today_ist, min(target, today_ist + timedelta(days=3)))
+    if clamped.weekday() != 6:
+        return clamped
+    for delta in (1, -1, 2, -2):
+        candidate = clamped + timedelta(days=delta)
+        if today_ist <= candidate <= today_ist + timedelta(days=3) and candidate.weekday() != 6:
+            return candidate
+    return today_ist
+
+
+def _extract_slot(text: str) -> SlotType | None:
+    lower = text.lower()
+    if any(tok in lower or tok in text for tok in ("morning", "subah", "सुबह", "காலை")):
+        return "morning"
+    if any(tok in lower or tok in text for tok in ("afternoon", "dopahar", "दोपहर", "மதியம்")):
+        return "afternoon"
+    if any(tok in lower or tok in text for tok in ("evening", "shaam", "sham", "शाम", "மாலை")):
+        return "evening"
+    return None
+
+
+def _extract_day_offset_or_date(text: str, today_ist: date) -> tuple[date | None, bool]:
+    """Return (requested_date, explicit_sunday_or_oob)."""
+    lower = text.lower()
+
+    iso_match = _ISO_DATE_RE.search(text)
+    if iso_match:
+        try:
+            return date.fromisoformat(iso_match.group(1)), False
+        except ValueError:
+            pass
+
+    if any(tok in lower or tok in text for tok in ("sunday", "ravivar", "रविवार", "ஞாயிறு")):
+        days_until_sun = (6 - today_ist.weekday()) % 7
+        return today_ist + timedelta(days=days_until_sun), True
+
+    # Check multi-word "day after tomorrow" / "நாளை மறுநாள்" BEFORE "tomorrow" / "நாளை".
+    if any(tok in lower or tok in text for tok in ("day after tomorrow", "day after", "parso", "परसों", "நாளை மறுநாள்")):
+        return today_ist + timedelta(days=2), False
+    if any(tok in lower or tok in text for tok in ("tomorrow", "kal", "कल", "நாளை")):
+        return today_ist + timedelta(days=1), False
+    if any(tok in lower or tok in text for tok in ("today", "aaj", "आज", "இன்று")):
+        return today_ist, False
+    if "in 3 days" in lower or "3 din" in lower:
+        return today_ist + timedelta(days=3), False
+    if "next week" in lower or "agle hafte" in lower:
+        return today_ist + timedelta(days=7), True
+
+    return None, False
+
+
+def _extract_structured_address(text: str, default_city: str | None) -> dict[str, str]:
+    """Extract line1, landmark, city, and pincode locally without any LLM."""
+    working = text.strip()
+    pincode = ""
+    pin_matches = _PINCODE_TOKEN_RE.findall(working)
+    if pin_matches:
+        pincode = pin_matches[-1]
+        working = re.sub(
+            rf"(?:,?\s*(?:pincode|pin code|pin|पिनकोड|பின்கோடு)\s*(?:is|hai|:)?\s*)?\b{re.escape(pincode)}\b",
+            "",
+            working,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+
+    working = _LEADING_ADDR_PREFIX_RE.sub("", working).strip(" ,.-।")
+
+    landmark = ""
+    # Pattern A: "<before> near/landmark/opp <landmark_text>"
+    after_lm = re.search(
+        r"(?:,?\s*(?:near|landmark\s*(?:is|:)?|opposite|opp\.?)\s+)([^,।]+)",
+        working,
+        re.IGNORECASE,
+    )
+    # Pattern B: "<before>, <landmark_text> ke paas / के पास / அருகில்"
+    # Note: Tamil "அருகில்" ends with virama combining mark (\u0BCD), so \b fails; use explicit boundary lookahead.
+    before_lm = re.search(
+        r"(?:,\s*)?([^,।]+?)\s*(?:ke paas|के पास|அருகில்)(?=\s|,|$|[।.])",
+        working,
+        re.IGNORECASE,
+    )
+
+    if after_lm:
+        landmark = after_lm.group(1).strip(" ,.-।")
+        working = (working[: after_lm.start()] + working[after_lm.end() :]).strip(" ,.-।")
+    elif before_lm:
+        landmark = before_lm.group(1).strip(" ,.-।")
+        working = (working[: before_lm.start()] + working[before_lm.end() :]).strip(" ,.-।")
+
+    line1 = re.sub(r"\s{2,}", " ", working).strip(" ,.-।")
+    return {
+        "line1": line1 or text.strip(),
+        "landmark": landmark,
+        "city": (default_city or "").strip(),
+        "pincode": pincode,
+    }
+
+
+def run_rules_engine(
+    text: str,
+    *,
+    state: str,
+    pending_action: str | None = None,
+    pending_payload: dict[str, Any] | None = None,
+    default_city: str | None = None,
+    today_ist: date | None = None,
+) -> RuleMatch | None:
+    """Apply Gate 1 deterministic rules based on conversation context and message text."""
+    reference_today = today_ist or datetime.now(IST_TZ).date()
+    norm = _normalize_for_match(text)
+    lower = text.strip().lower()
+
+    # Context 1: Awaiting a corrected 6-digit pincode after rejecting a bad/unserviceable one.
+    if state == "awaiting_pincode" and pending_payload:
+        pin_tokens = _PINCODE_TOKEN_RE.findall(text)
+        if pin_tokens:
+            merged = dict(pending_payload)
+            merged["pincode"] = pin_tokens[-1]
+            return RuleMatch(intent="address_update", payload=merged)
+
+    # Extract explicit intents so inline overrides inside awaiting_confirmation work cleanly.
+    slot = _extract_slot(text)
+    req_date, explicit_invalid_day = _extract_day_offset_or_date(text, reference_today)
+    has_negated_delivery = bool(_DELIVERY_NEGATION_RE.search(text))
+    has_ambiguity = bool(_AMBIGUOUS_DELIVERY_RE.search(text))
+    has_explicit_rto = bool(_EXPLICIT_RTO_VERB_RE.search(text))
+    has_rto = any(phrase in lower or phrase in text for phrase in _RTO_PHRASES)
+    has_prepaid = any(phrase in lower or phrase in text for phrase in _PREPAID_PHRASES)
+    has_addr_marker = any(marker in lower or marker in text for marker in _ADDRESS_MARKERS)
+
+    # Negation & ambiguity safety: check BEFORE reattempt or generic RTO triggers.
+    # For example, "kal mat bhejna", "do not send tomorrow", or Tamil "நாளை அனுப்ப வேண்டாம்"
+    # must ask for clarification instead of scheduling a reattempt or forcing RTO.
+    if (has_negated_delivery and not has_explicit_rto) or (
+        has_ambiguity and (req_date is not None or slot is not None or has_rto or has_prepaid)
+    ):
+        return RuleMatch(intent="clarify")
+
+    # Tamil negation with a date/slot and "வேண்டாம்" without explicit cancel/return verbs -> clarify.
+    if (req_date is not None or slot is not None) and "வேண்டாம்" in text and not has_explicit_rto:
+        return RuleMatch(intent="clarify")
+
+    # Context 2: Explicit confirmation / rejection when awaiting confirmation.
+    if state == "awaiting_confirmation":
+        if norm in _AFFIRMATIVE_EXACT and not (slot or req_date or has_rto or has_prepaid or has_addr_marker):
+            return RuleMatch(intent="confirm_pending")
+        if norm in _NEGATIVE_EXACT and not (slot or req_date or has_rto or has_prepaid or has_addr_marker):
+            return RuleMatch(intent="reject_pending")
+
+    # Context 3: Awaiting only slot when date was already captured.
+    if state == "awaiting_slot" and pending_payload and slot and not req_date:
+        return RuleMatch(
+            intent="reattempt",
+            payload={"date": pending_payload["date"], "slot": slot},
+        )
+
+    if has_rto:
+        return RuleMatch(intent="rto", payload={"reason": "customer_requested_return"})
+
+    if has_prepaid:
+        return RuleMatch(intent="prepaid", payload={"mode": "prepaid"})
+
+    if has_addr_marker:
+        addr = _extract_structured_address(text, default_city)
+        return RuleMatch(intent="address_update", payload=addr)
+
+    if req_date is not None or slot is not None:
+        chosen_date = req_date or nearest_valid_ist_date(reference_today + timedelta(days=1), reference_today)
+        try:
+            valid_date = validate_ist_reattempt_date(chosen_date, today_ist=reference_today)
+            return RuleMatch(
+                intent="reattempt",
+                payload={"date": valid_date.isoformat(), "slot": slot},
+            )
+        except ValueError as exc:
+            suggested = nearest_valid_ist_date(chosen_date, reference_today)
+            return RuleMatch(
+                intent="reattempt",
+                payload={"date": suggested.isoformat(), "slot": slot or "morning"},
+                validation_error=str(exc) if not explicit_invalid_day else "sunday_or_out_of_range",
+                suggested_date=suggested.isoformat(),
+            )
+
+    return None

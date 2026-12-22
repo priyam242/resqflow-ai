@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     OPS_USERNAME: str = ""
     OPS_PASSWORD: str = Field(default="", repr=False)
     APP_SECRET_KEY: str = Field(default="", repr=False)
+    TMS_WEBHOOK_ENABLED: bool = False
+    TMS_WEBHOOK_SECRET: str = Field(default="", repr=False)
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -33,6 +35,46 @@ class Settings(BaseSettings):
         case_sensitive=True,
         extra="ignore",
     )
+
+
+_INSECURE_SECRET_VALUES = {
+    "",
+    "replace-with-local-random-secret",
+    "resqflow-local-fallback-secret-key",
+    "changeme",
+    "secret",
+}
+_INSECURE_PASSWORD_VALUES = {
+    "",
+    "changeme",
+    "password",
+    "admin",
+    "replace-with-ops-password",
+}
+
+
+def validate_runtime_settings(settings: Settings | None = None) -> None:
+    """Fail closed when running in production with missing or unsafe core settings."""
+    cfg = settings or get_settings()
+    if cfg.APP_ENV.strip().lower() != "production":
+        return
+
+    errors: list[str] = []
+    db_url = cfg.DATABASE_URL.strip()
+    if not db_url or db_url.lower().startswith("sqlite:"):
+        errors.append("DATABASE_URL must point to PostgreSQL (ephemeral SQLite is disallowed in production)")
+
+    secret = cfg.APP_SECRET_KEY.strip()
+    if secret in _INSECURE_SECRET_VALUES or len(secret) < 16:
+        errors.append("APP_SECRET_KEY must be set to a non-default secret (>= 16 characters) in production")
+
+    ops_user = cfg.OPS_USERNAME.strip()
+    ops_pass = cfg.OPS_PASSWORD.strip()
+    if not ops_user or ops_pass.lower() in _INSECURE_PASSWORD_VALUES or len(ops_pass) < 8:
+        errors.append("OPS_USERNAME and strong OPS_PASSWORD (>= 8 characters) must be configured in production")
+
+    if errors:
+        raise RuntimeError("Unsafe production configuration: " + "; ".join(errors))
 
 
 @lru_cache

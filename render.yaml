@@ -1,0 +1,39 @@
+services:
+  - type: web
+    name: resqflow-ai
+    runtime: python
+    plan: free
+    buildCommand: bash scripts/render_build.sh
+    startCommand: uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: NODE_VERSION
+        value: "20.18.0"
+      - key: APP_ENV
+        value: "production"
+      - key: TMS_BASE_URL
+        value: "https://d2fx6o52qv8n2b.cloudfront.net"
+      - key: EVAL_ENABLED
+        value: "true"
+      - key: LLM_PROVIDER
+        value: "gemini"
+      - key: GEMINI_MODEL
+        value: "gemini-2.5-flash"
+      - key: REMINDER_DELAY_MINUTES
+        value: "60"
+      - key: ALLOWED_ORIGINS
+        value: ""
+      - key: DATABASE_URL
+        sync: false
+      - key: APP_SECRET_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: TMS_API_KEY
+        sync: false
+      - key: OPS_USERNAME
+        sync: false
+      - key: OPS_PASSWORD
+        sync: false

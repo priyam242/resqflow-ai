@@ -1,10 +1,30 @@
-"""FastAPI application entrypoint for ResQFlow AI (Phase 1)."""
+"""FastAPI application entrypoint and single-origin static SPA serving."""
 
-from fastapi import FastAPI
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
+from .api.chat_routes import router as chat_router
+from .api.eval_routes import router as eval_router
 from .api.health import router as health_router
-from .config import get_settings
+from .api.ops_routes import router as ops_router
+from .api.webhooks import router as webhooks_router
+from .config import get_settings, validate_runtime_settings
+from .database import init_db
+
+_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Validate runtime settings and initialize DB tables safely without blocking /api/health."""
+    validate_runtime_settings(get_settings())
+    init_db()
+    yield
 
 
 def create_app() -> FastAPI:
@@ -13,8 +33,9 @@ def create_app() -> FastAPI:
 
     app = FastAPI(
         title="ResQFlow AI",
-        description="Failed-delivery COD recovery platform (Phase 1 foundation).",
-        version="0.1.0",
+        description="Failed-delivery COD recovery platform.",
+        version="0.4.0",
+        lifespan=lifespan,
     )
 
     origins = [
@@ -32,6 +53,32 @@ def create_app() -> FastAPI:
         )
 
     app.include_router(health_router, prefix="/api")
+    app.include_router(webhooks_router, prefix="/api")
+    app.include_router(eval_router, prefix="/api")
+    app.include_router(ops_router, prefix="/api")
+    app.include_router(chat_router, prefix="/api")
+
+    if (_FRONTEND_DIST / "index.html").is_file():
+        assets_dir = _FRONTEND_DIST / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=assets_dir), name="frontend-assets")
+
+        @app.get("/", include_in_schema=False)
+        def serve_spa_root() -> FileResponse:
+            return FileResponse(_FRONTEND_DIST / "index.html")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa_fallback(full_path: str) -> FileResponse:
+            if full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="API endpoint not found.")
+            candidate = (_FRONTEND_DIST / full_path).resolve()
+            if (
+                candidate.is_file()
+                and _FRONTEND_DIST.resolve() in candidate.parents
+            ):
+                return FileResponse(candidate)
+            return FileResponse(_FRONTEND_DIST / "index.html")
+
     return app
 
 

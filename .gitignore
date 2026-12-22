@@ -4,6 +4,12 @@
 !.env.example
 *.pem
 *.key
+*.p12
+*.pfx
+*.crt
+*.jks
+credentials.json
+service-account*.json
 secrets/
 
 # Python virtual environments
@@ -26,11 +32,21 @@ node_modules/
 frontend/dist/
 frontend/build/
 .vite/
+*.tsbuildinfo
 
-# Local SQLite databases
+# Local SQLite databases and WAL/SHM/journal sidecars
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
 *.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
 
 # Logs
 *.log
