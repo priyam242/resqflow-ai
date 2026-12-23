@@ -1,0 +1,33 @@
+name: Scheduled Reminder & Polling Maintenance
+
+on:
+  schedule:
+    # Runs every 15 minutes at zero infrastructure cost once configured
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+jobs:
+  trigger-maintenance:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger restricted maintenance tick if configured
+        env:
+          RESQFLOW_APP_URL: ${{ vars.RESQFLOW_APP_URL }}
+          MAINTENANCE_TRIGGER_TOKEN: ${{ secrets.MAINTENANCE_TRIGGER_TOKEN }}
+        run: |
+          if [ -z "$RESQFLOW_APP_URL" ] || [ -z "$MAINTENANCE_TRIGGER_TOKEN" ]; then
+            echo "RESQFLOW_APP_URL or MAINTENANCE_TRIGGER_TOKEN not configured; skipping safely."
+            exit 0
+          fi
+          TARGET_URL="${RESQFLOW_APP_URL%/}/api/maintenance/tick"
+          HTTP_CODE=$(curl -sS -o /tmp/maint_resp.json -w "%{http_code}" \
+            -X POST "$TARGET_URL" \
+            -H "X-Maintenance-Token: $MAINTENANCE_TRIGGER_TOKEN" \
+            -H "Accept: application/json" \
+            --max-time 45)
+          echo "Maintenance endpoint HTTP status: $HTTP_CODE"
+          cat /tmp/maint_resp.json || true
+          echo ""
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            exit 1
+          fi

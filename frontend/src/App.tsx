@@ -28,6 +28,15 @@ import { KnowledgeBasePage } from "./pages/KnowledgeBasePage";
 import { BrandPoliciesPage } from "./pages/BrandPoliciesPage";
 import { EvaluationLabPage } from "./pages/EvaluationLabPage";
 import { SystemHealthPage } from "./pages/SystemHealthPage";
+import {
+  DEMO_EVAL_SUMMARY,
+  DEMO_RUNTIME_STATUS,
+  INITIAL_DEMO_BRANDS,
+  INITIAL_DEMO_DETAILS,
+  INITIAL_DEMO_PATTERNS,
+  INITIAL_DEMO_SUMMARIES,
+  computeDemoMetrics,
+} from "./data/demoData";
 import { getIstDatePlusDays } from "./utils/labels";
 
 const DEFAULT_CUE_TAGS = [
@@ -62,6 +71,13 @@ export default function App() {
   const [activePage, setActivePage] = useState<NavSection>("overview");
 
   const [authState, setAuthState] = useState<LoginAuthState>("checking");
+  const [demoMode, setDemoMode] = useState(false);
+  const [demoSummaries, setDemoSummaries] = useState<ConversationSummary[]>(() =>
+    structuredClone(INITIAL_DEMO_SUMMARIES)
+  );
+  const [demoDetails, setDemoDetails] = useState<Record<string, ConversationDetail>>(() =>
+    structuredClone(INITIAL_DEMO_DETAILS)
+  );
   const [authStatusMeta, setAuthStatusMeta] = useState<OpsAuthStatus | null>(null);
   const [authDetail, setAuthDetail] = useState<string | null>(null);
   const [loginUser, setLoginUser] = useState("");
@@ -108,8 +124,49 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
 
+  const filterDemoList = useCallback(
+    (source: ConversationSummary[]) => {
+      const q = search.trim().toLowerCase();
+      return source.filter((item) => {
+        if (
+          q &&
+          !item.awb.toLowerCase().includes(q) &&
+          !(item.brand ?? "").toLowerCase().includes(q) &&
+          !(item.city ?? "").toLowerCase().includes(q) &&
+          !(item.pincode ?? "").toLowerCase().includes(q) &&
+          !(item.last_message_preview ?? "").toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+        if (statusFilter && item.state !== statusFilter) return false;
+        if (reasonFilter && item.reason_code !== reasonFilter) return false;
+        if (langFilter && item.language !== langFilter) return false;
+        if (modeFilter && item.assigned_mode !== modeFilter) return false;
+        return true;
+      });
+    },
+    [search, statusFilter, reasonFilter, langFilter, modeFilter]
+  );
+
   const loadOpsData = useCallback(
-    async (fromLoginSubmit = false) => {
+    async (fromLoginSubmit = false, bypassDemo = false) => {
+      if (demoMode && !bypassDemo) {
+        const filteredList = filterDemoList(demoSummaries);
+        setAuthState("authenticated");
+        setAuthDetail(null);
+        setRuntimeStatus(DEMO_RUNTIME_STATUS);
+        setMetrics(computeDemoMetrics(demoSummaries));
+        setConversations(filteredList);
+        setAllConversations(demoSummaries);
+        setSelectedId((prev) => {
+          if (prev && filteredList.some((c) => c.id === prev)) return prev;
+          return filteredList.length > 0 ? filteredList[0].id : null;
+        });
+        setLastRefreshedAt(
+          new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+        );
+        return;
+      }
       try {
         const authStatus = await api.getOpsAuthStatus();
         setAuthStatusMeta(authStatus);
@@ -178,21 +235,38 @@ export default function App() {
         setAuthDetail(err instanceof Error ? err.message : "Failed to load console data.");
       }
     },
-    [search, statusFilter, reasonFilter, langFilter, modeFilter]
+    [
+      demoMode,
+      demoSummaries,
+      filterDemoList,
+      search,
+      statusFilter,
+      reasonFilter,
+      langFilter,
+      modeFilter,
+    ]
   );
 
-  const loadDetail = useCallback(async (id: string | null) => {
-    if (!id) {
-      setDetail(null);
-      return;
-    }
-    try {
-      const d = await api.getConversation(id);
-      setDetail(d);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to load conversation.");
-    }
-  }, []);
+  const loadDetail = useCallback(
+    async (id: string | null) => {
+      if (!id) {
+        setDetail(null);
+        return;
+      }
+      if (demoMode) {
+        const found = demoDetails[id] ?? null;
+        setDetail(found ? structuredClone(found) : null);
+        return;
+      }
+      try {
+        const d = await api.getConversation(id);
+        setDetail(d);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load conversation.");
+      }
+    },
+    [demoMode, demoDetails]
+  );
 
   useEffect(() => {
     void loadOpsData(false);
@@ -221,7 +295,7 @@ export default function App() {
   }, [banner]);
 
   useEffect(() => {
-    if (authState !== "authenticated") return;
+    if (authState !== "authenticated" || demoMode) return;
     if (activePage === "patterns" || activePage === "intelligence") {
       void api.listPatterns().then(setPatterns).catch((e) => setErrorMsg(String(e)));
     }
@@ -260,8 +334,50 @@ export default function App() {
     setBusy(false);
   };
 
+  const handleEnterDemo = () => {
+    clearOpsCredentials();
+    const freshSummaries = structuredClone(INITIAL_DEMO_SUMMARIES);
+    const freshDetails = structuredClone(INITIAL_DEMO_DETAILS);
+    setDemoSummaries(freshSummaries);
+    setDemoDetails(freshDetails);
+    setDemoMode(true);
+    setAuthState("authenticated");
+    setAuthStatusMeta({
+      ops_auth_configured: true,
+      app_env: "isolated_demo",
+    });
+    setAuthDetail(null);
+    setRuntimeStatus(DEMO_RUNTIME_STATUS);
+    setMetrics(computeDemoMetrics(freshSummaries));
+    setAllConversations(freshSummaries);
+    setConversations(freshSummaries);
+    const firstId = freshSummaries[0]?.id ?? null;
+    setSelectedId(firstId);
+    setDetail(firstId ? structuredClone(freshDetails[firstId]) : null);
+    setPatterns(structuredClone(INITIAL_DEMO_PATTERNS));
+    setBrands(structuredClone(INITIAL_DEMO_BRANDS));
+    setEvalSummary(structuredClone(DEMO_EVAL_SUMMARY));
+    setEvalError(null);
+    setActivePage("overview");
+    setSearch("");
+    setStatusFilter("");
+    setReasonFilter("");
+    setLangFilter("");
+    setModeFilter("");
+    setBanner(
+      "Entered isolated Sandbox Demo Mode. All metrics and actions use synthetic browser data with zero live API or DB writes."
+    );
+    setErrorMsg(null);
+    setLastRefreshedAt(
+      new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    );
+  };
+
   const handleSignOut = () => {
     clearOpsCredentials();
+    setDemoMode(false);
+    setDemoSummaries(structuredClone(INITIAL_DEMO_SUMMARIES));
+    setDemoDetails(structuredClone(INITIAL_DEMO_DETAILS));
     setAuthState("signed_out");
     setAuthDetail(null);
     setMetrics(null);
@@ -282,10 +398,16 @@ export default function App() {
     setErrorMsg(null);
     setOpsAction("");
     setOpsConfirmPending(false);
-    void loadOpsData(false);
+    void loadOpsData(false, true);
   };
 
   const handleBootstrap = async () => {
+    if (demoMode) {
+      setBanner(
+        "Demo Mode uses preloaded synthetic shipments (DEMOAWB00001–DEMOAWB00004). Live TMS bootstrap is disabled."
+      );
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -302,6 +424,12 @@ export default function App() {
   };
 
   const handleRunReminders = async () => {
+    if (demoMode) {
+      setBanner(
+        "Demo simulation: 0 live reminders sent. In production, reminders only dispatch when an enabled scheduler triggers /api/maintenance/tick."
+      );
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -321,6 +449,118 @@ export default function App() {
   const handleCustomerReply = async (presetText?: string) => {
     const payloadText = (presetText ?? customerInput).trim();
     if (!selectedId || !payloadText || busy) return;
+    if (demoMode) {
+      const currentDetail = demoDetails[selectedId];
+      if (!currentDetail) return;
+      const nowIso = new Date().toISOString();
+      const lower = payloadText.toLowerCase();
+      const nextDetail = structuredClone(currentDetail);
+      const nextMsgId =
+        nextDetail.messages.reduce((m, item) => Math.max(m, item.id), 100) + 1;
+
+      if (nextDetail.shipment.opted_out || nextDetail.conversation.state === "opted_out") {
+        setBanner("Customer is opted out (STOP); synthetic suppression active.");
+        if (!presetText) setCustomerInput("");
+        return;
+      }
+
+      nextDetail.messages.push({
+        id: nextMsgId,
+        sender: "customer",
+        text: payloadText,
+        intent_detected: null,
+        resolution_source: null,
+        created_at: nowIso,
+      });
+
+      let replyText =
+        "धन्यवाद! कृपया बताएं कि क्या आप कल शाम री-अटेम्प्ट या ऑनलाइन भुगतान चाहते हैं?";
+      let intent = "clarification";
+      let gate = "rule";
+
+      if (/(^|\b)(stop|band karo|unsubscribe|mat bhejo)(\b|$)/i.test(lower)) {
+        nextDetail.shipment.opted_out = true;
+        nextDetail.shipment.status = "opted_out";
+        nextDetail.conversation.state = "opted_out";
+        nextDetail.conversation.resolved_outcome = "opt_out";
+        intent = "opt_out";
+        replyText = "Aapko is shipment par ab koi aage message nahi bheja jayega (Demo STOP simulated).";
+      } else if (/(mat bhejna|nahi chahiye|don't send|do not send|cancel)/i.test(lower)) {
+        nextDetail.conversation.state = "awaiting_reply";
+        nextDetail.conversation.pending_action = null;
+        intent = "negation_guard";
+        replyText =
+          "Samajh gaya — koi booking nahi ki gayi hai. Agar aap delivery cancel (RTO) ya kisi aur din schedule chahte hain to batayein.";
+      } else if (
+        nextDetail.conversation.state === "awaiting_confirmation" &&
+        /(yes|haan|ha|ok|confirm|theek|हाँ|जी)/i.test(lower)
+      ) {
+        const reattemptDate = getIstDatePlusDays(1);
+        nextDetail.conversation.state = "resolved";
+        nextDetail.conversation.resolved_outcome = "reattempt";
+        nextDetail.conversation.pending_action = null;
+        nextDetail.conversation.resolved_at = nowIso;
+        nextDetail.shipment.status = "reattempt_scheduled";
+        intent = "reattempt_confirmed";
+        replyText = `Demo Confirmed: Reattempt scheduled for ${reattemptDate} (evening slot). No live TMS write made.`;
+        nextDetail.idempotency_records.push({
+          id: nextDetail.idempotency_records.length + 1,
+          idempotency_key: `DEMO-SIM-${nextDetail.shipment.awb}-reattempt`,
+          action_type: "reattempt",
+          endpoint: `/v1/shipments/${nextDetail.shipment.awb}/reattempt (demo)`,
+          status: "succeeded_demo",
+          http_status: 200,
+          attempt_count: 1,
+          created_at: nowIso,
+        });
+      } else if (/(prepaid|online|upi|pay)/i.test(lower)) {
+        nextDetail.conversation.state = "awaiting_confirmation";
+        intent = "prepaid";
+        replyText = "Shall we generate a prepaid payment link for this demo order? Reply 'Yes' to confirm.";
+      } else if (/(discount|sasta|coupon)/i.test(lower)) {
+        intent = "out_of_scope_guard";
+        replyText = "Hum order discount ya price change nahi kar sakte. Delivery slot ya prepaid switch mein madad kar sakte hain.";
+      } else if (/\b\d{5}\b/.test(lower)) {
+        intent = "pincode_validation_guard";
+        replyText = "Kripya sahi 6-ankon ka Indian pincode bhejein (jaise 411021).";
+      } else {
+        nextDetail.conversation.state = "awaiting_confirmation";
+        intent = "reattempt";
+        replyText = `Kya hum ${getIstDatePlusDays(1)} evening ke liye reattempt confirm karein? Reply 'Yes' / 'हाँ'.`;
+      }
+
+      nextDetail.messages.push({
+        id: nextMsgId + 1,
+        sender: "agent",
+        text: replyText,
+        intent_detected: intent,
+        resolution_source: gate,
+        created_at: new Date().toISOString(),
+      });
+
+      const updatedDetails = { ...demoDetails, [selectedId]: nextDetail };
+      const updatedSummaries = demoSummaries.map((item) =>
+        item.id === selectedId
+          ? {
+              ...item,
+              state: nextDetail.conversation.state,
+              resolved_outcome: nextDetail.conversation.resolved_outcome,
+              shipment_status: nextDetail.shipment.status,
+              opted_out: nextDetail.shipment.opted_out,
+              last_message_preview: replyText,
+              updated_at: nowIso,
+            }
+          : item
+      );
+      setDemoDetails(updatedDetails);
+      setDemoSummaries(updatedSummaries);
+      setDetail(nextDetail);
+      setConversations(filterDemoList(updatedSummaries));
+      setAllConversations(updatedSummaries);
+      setMetrics(computeDemoMetrics(updatedSummaries));
+      if (!presetText) setCustomerInput("");
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -336,6 +576,23 @@ export default function App() {
 
   const handleTakeoverToggle = async () => {
     if (!detail || busy) return;
+    if (demoMode) {
+      const nextMode = detail.conversation.assigned_mode === "human" ? "ai" : "human";
+      const nextDetail = structuredClone(detail);
+      nextDetail.conversation.assigned_mode = nextMode;
+      const cid = nextDetail.conversation.id;
+      const updatedDetails = { ...demoDetails, [cid]: nextDetail };
+      const updatedSummaries = demoSummaries.map((item) =>
+        item.id === cid ? { ...item, assigned_mode: nextMode } : item
+      );
+      setDemoDetails(updatedDetails);
+      setDemoSummaries(updatedSummaries);
+      setDetail(nextDetail);
+      setConversations(filterDemoList(updatedSummaries));
+      setAllConversations(updatedSummaries);
+      setMetrics(computeDemoMetrics(updatedSummaries));
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -392,6 +649,63 @@ export default function App() {
     }
 
     const messageText = opsInput.trim() || `Operator executed manual ${opsAction}`;
+    if (demoMode) {
+      const nowIso = new Date().toISOString();
+      const nextDetail = structuredClone(detail);
+      const nextMsgId =
+        nextDetail.messages.reduce((m, item) => Math.max(m, item.id), 100) + 1;
+      nextDetail.messages.push({
+        id: nextMsgId,
+        sender: "ops",
+        text: messageText,
+        intent_detected: opsAction || "operator_note",
+        resolution_source: "human",
+        created_at: nowIso,
+      });
+      if (opsAction) {
+        nextDetail.conversation.state = "resolved";
+        nextDetail.conversation.resolved_outcome = opsAction;
+        nextDetail.conversation.resolved_at = nowIso;
+        nextDetail.idempotency_records.push({
+          id: nextDetail.idempotency_records.length + 1,
+          idempotency_key: `DEMO-SIM-${nextDetail.shipment.awb}-${opsAction}`,
+          action_type: opsAction,
+          endpoint: `/v1/shipments/${nextDetail.shipment.awb}/${opsAction} (demo)`,
+          status: "succeeded_demo",
+          http_status: 200,
+          attempt_count: 1,
+          created_at: nowIso,
+        });
+      }
+      const cid = nextDetail.conversation.id;
+      const updatedDetails = { ...demoDetails, [cid]: nextDetail };
+      const updatedSummaries = demoSummaries.map((item) =>
+        item.id === cid
+          ? {
+              ...item,
+              state: nextDetail.conversation.state,
+              resolved_outcome: nextDetail.conversation.resolved_outcome,
+              last_message_preview: messageText,
+              updated_at: nowIso,
+            }
+          : item
+      );
+      setDemoDetails(updatedDetails);
+      setDemoSummaries(updatedSummaries);
+      setDetail(nextDetail);
+      setConversations(filterDemoList(updatedSummaries));
+      setAllConversations(updatedSummaries);
+      setMetrics(computeDemoMetrics(updatedSummaries));
+      setOpsInput("");
+      setOpsAction("");
+      setOpsConfirmPending(false);
+      setOpsAddrLine1("");
+      setOpsAddrLandmark("");
+      setOpsAddrCity("");
+      setOpsAddrPincode("");
+      setBanner("Demo operator action simulated locally (no live TMS write executed).");
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -429,6 +743,32 @@ export default function App() {
 
   const handleVoiceCall = async () => {
     if (!detail || busy) return;
+    if (demoMode) {
+      const lang = detail.shipment.preferred_language || "en";
+      const ivr_script =
+        lang === "hi"
+          ? `नमस्ते, ${detail.shipment.brand} से आपकी डिलीवरी ${detail.shipment.awb} की पुष्टि के लिए डेमो कॉल।`
+          : `Demo IVR call preview for ${detail.shipment.brand} shipment ${detail.shipment.awb}.`;
+      const simulated: VoiceCallResult = {
+        status: "demo_browser_speech_only",
+        awb: detail.shipment.awb,
+        language: lang,
+        ivr_script,
+        dtmf_options: [
+          { key: "1", action: "confirm_reattempt" },
+          { key: "2", action: "prepaid_link" },
+          { key: "9", action: "human_agent" },
+        ],
+      };
+      setVoicePreview(simulated);
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(ivr_script);
+        utter.lang = lang === "hi" ? "hi-IN" : lang === "ta" ? "ta-IN" : "en-IN";
+        window.speechSynthesis.speak(utter);
+      }
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -449,6 +789,31 @@ export default function App() {
   };
 
   const handleApproveCandidate = async (id: number) => {
+    if (demoMode) {
+      const target = patterns.candidates.find((c) => c.id === id);
+      if (!target) return;
+      setPatterns((prev) => ({
+        ...prev,
+        candidates: prev.candidates.map((c) =>
+          c.id === id ? { ...c, status: "approved", reviewed_by: "demo_reviewer" } : c
+        ),
+        approved: [
+          ...prev.approved,
+          {
+            id: Date.now(),
+            pattern_text: target.proposed_pattern,
+            language: target.language,
+            intent: target.proposed_intent,
+            slots: target.slots,
+            approved_by: "demo_reviewer",
+            usage_count: 0,
+            is_active: true,
+          },
+        ],
+      }));
+      setBanner("Demo Mode: Candidate approved in local browser state only.");
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -463,6 +828,16 @@ export default function App() {
   };
 
   const handleRejectCandidate = async (id: number) => {
+    if (demoMode) {
+      setPatterns((prev) => ({
+        ...prev,
+        candidates: prev.candidates.map((c) =>
+          c.id === id ? { ...c, status: "rejected", reviewed_by: "demo_reviewer" } : c
+        ),
+      }));
+      setBanner("Demo Mode: Candidate rejected in local browser state only.");
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -484,6 +859,31 @@ export default function App() {
     slot?: "morning" | "afternoon" | "evening";
     rto_reason?: string;
   }) => {
+    if (demoMode) {
+      setPatterns((prev) => ({
+        ...prev,
+        approved: [
+          ...prev.approved,
+          {
+            id: Date.now(),
+            pattern_text: `cues ${payload.language} ${payload.cue_tags.join(" ")}`,
+            language: payload.language,
+            intent: payload.intent,
+            slots: {
+              cue_tags: payload.cue_tags,
+              day_offset: payload.day_offset ?? 1,
+              slot: payload.slot ?? "morning",
+              ...(payload.rto_reason ? { rto_reason: payload.rto_reason } : {}),
+            },
+            approved_by: "demo_reviewer",
+            usage_count: 0,
+            is_active: true,
+          },
+        ],
+      }));
+      setBanner("Demo Mode: Structured pattern saved in local browser state only.");
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -498,6 +898,15 @@ export default function App() {
   };
 
   const handleSaveBrand = async (brand: string, body: Omit<BrandPolicy, "brand">) => {
+    if (demoMode) {
+      setBrands((prev) => {
+        const exists = prev.some((b) => b.brand === brand);
+        if (exists) return prev.map((b) => (b.brand === brand ? { brand, ...body } : b));
+        return [...prev, { brand, ...body }];
+      });
+      setBanner("Demo Mode: Brand policy saved in local browser state only.");
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -522,6 +931,7 @@ export default function App() {
         onPasswordChange={setLoginPass}
         onSubmit={(e) => void handleLoginSubmit(e)}
         onRetryCheck={() => void loadOpsData(false)}
+        onExploreDemo={handleEnterDemo}
         themePreference={preference}
         onChangeTheme={setPreference}
         scopeNotice={GLOBAL_ADMIN_SCOPE_NOTICE}
@@ -541,9 +951,14 @@ export default function App() {
         if (selectedId) void loadDetail(selectedId);
       }}
       onSignOut={handleSignOut}
+      demoMode={demoMode}
       themePreference={preference}
       onChangeTheme={setPreference}
-      scopeNotice={GLOBAL_ADMIN_SCOPE_NOTICE}
+      scopeNotice={
+        demoMode
+          ? "Isolated Browser Demo Mode · Synthetic Showcase Data (No Live Database, Gemini, or TMS Access)."
+          : GLOBAL_ADMIN_SCOPE_NOTICE
+      }
       headerActions={
         activePage === "ops" || activePage === "overview" ? (
           <button
@@ -558,6 +973,27 @@ export default function App() {
         ) : undefined
       }
     >
+      {/* Persistent Sandbox Demo Notice Banner */}
+      {demoMode && (
+        <div
+          role="status"
+          data-testid="demo-mode-banner"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs text-indigo-950 dark:border-indigo-900/60 dark:bg-indigo-950/35 dark:text-indigo-200"
+        >
+          <span>
+            <strong>Isolated Sandbox Demo Mode:</strong> Viewing synthetic browser shipments (
+            <code>DEMOAWB00001–04</code>). Zero live TMS writes, Gemini API calls, or production database reads occur here.
+          </span>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="rounded-md border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-800 transition hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-100"
+          >
+            Exit Demo
+          </button>
+        </div>
+      )}
+
       {/* Persistent Alert / Info Banners */}
       {banner && (
         <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">

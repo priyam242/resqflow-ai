@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     TMS_WEBHOOK_SECRET: str = Field(default="", repr=False)
     BACKGROUND_WORKER_ENABLED: bool = False
     BACKGROUND_POLL_INTERVAL_SECONDS: int = 300
+    MAINTENANCE_TRIGGER_TOKEN: str = Field(default="", repr=False)
 
     model_config = SettingsConfigDict(
         env_file=str(_ENV_FILE),

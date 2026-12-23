@@ -103,7 +103,7 @@ stateDiagram-v2
 - Maximum 1 automated reminder before human escalation (`process_no_reply_reminders`); polite close without TMS writes on abuse; redirect off-topic queries.
 
 ## 10. Evaluation API Contracts (Implemented — Gated by `EVAL_ENABLED`)
-Mounted in `backend/app/api/eval_routes.py` (`HTTP 404` when `EVAL_ENABLED=false`; `HTTP 503` when `TMS_BASE_URL` is blank):
+Mounted in `backend/app/api/eval_routes.py` (`HTTP 404` when `EVAL_ENABLED=false`; `HTTP 503` when `TMS_BASE_URL` is blank). Semantic error mapping preserves tenant isolation (`400` malformed `awb`/blank key, `401` upstream TMS key rejected, `404` unknown or cross-tenant AWB, `503` upstream transient/`429`, `504` upstream timeout):
 
 ### `POST /api/eval/conversations`
 - **Input:**
@@ -141,4 +141,4 @@ Mounted in `backend/app/api/eval_routes.py` (`HTTP 404` when `EVAL_ENABLED=false
 - **Scaling & Operational Limitations:**
   - `PerKeyRateLimiter` (30 req/min/key) and `_INFLIGHT_WRITE_LOCKS` operate per-process; Render web deployments run `--workers 1` cleanly, whereas horizontal scaling across workers requires external rate-limit state (PostgreSQL `SELECT ... FOR UPDATE` protects DB writes, and `pg_try_advisory_lock` serializes maintenance jobs on direct PostgreSQL URLs, failing closed on `-pooler.` URLs).
   - No Alembic migration suite exists (`Base.metadata.create_all()` creates missing tables safely on startup).
-  - Render free-tier web instances sleep after inactivity, pausing in-process background polling until traffic wakes the dyno (`BACKGROUND_WORKER_ENABLED=false` safely by default).
+  - Render free-tier web instances sleep after inactivity, pausing in-process background polling until traffic wakes the dyno (`BACKGROUND_WORKER_ENABLED=false` safely by default). An optional external cron workflow (`.github/workflows/maintenance_cron.yml`) can call `POST /api/maintenance/tick` with `X-Maintenance-Token` (`MAINTENANCE_TRIGGER_TOKEN`) without global-admin credentials, provided the database URL uses a direct session connection string instead of a `-pooler.` URL.

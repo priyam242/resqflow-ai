@@ -41,3 +41,5 @@ services:
         sync: false
       - key: OPS_PASSWORD
         sync: false
+      - key: MAINTENANCE_TRIGGER_TOKEN
+        sync: false

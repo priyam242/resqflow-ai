@@ -61,6 +61,10 @@ class TmsTransientError(TmsClientError):
     """Raised when retries are exhausted on 429, 5xx, or network failures."""
 
 
+class TmsTimeoutError(TmsTransientError):
+    """Raised when TMS HTTP requests exhaust retries due to upstream timeouts."""
+
+
 class PincodeNotServiceableError(TmsClientError):
     """Raised when a pincode fails format validation or TMS serviceability."""
 
@@ -265,7 +269,14 @@ class TmsClient:
                     json_body=json_body,
                     extra_headers=extra_headers,
                 )
-            except (httpx.TimeoutException, httpx.TransportError) as exc:
+            except httpx.TimeoutException as exc:
+                last_error = exc
+                logger.warning("TMS timeout on %s %s (attempt %s)", method, path, attempt + 1)
+                if attempt + 1 >= self.max_attempts:
+                    raise TmsTimeoutError(f"TMS request timed out after {self.max_attempts} attempts") from exc
+                await self._sleep(self._backoff_with_jitter(attempt))
+                continue
+            except httpx.TransportError as exc:
                 last_error = exc
                 logger.warning("TMS transport error on %s %s (attempt %s)", method, path, attempt + 1)
                 if attempt + 1 >= self.max_attempts:
@@ -527,6 +538,10 @@ class TmsClient:
                         return record.response_json
 
                     if attempt + 1 >= self.max_attempts:
+                        if isinstance(exc, httpx.TimeoutException):
+                            raise TmsTimeoutError(
+                                f"TMS write {action_type} timed out after {self.max_attempts} attempts."
+                            ) from exc
                         raise TmsTransientError(
                             f"TMS write {action_type} failed after {self.max_attempts} attempts."
                         ) from exc

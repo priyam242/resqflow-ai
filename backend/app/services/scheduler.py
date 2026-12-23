@@ -224,7 +224,7 @@ async def run_maintenance_cycle(
             if resolved_tms is not None:
                 try:
                     polling: dict[str, Any] = await poll_and_reconcile_ndrs(
-                        db, resolved_tms, auto_outreach=True
+                        db, resolved_tms, auto_outreach=True, max_pages=4
                     )
                 except TmsClientError as exc:
                     polling = {"error": type(exc).__name__}

@@ -29,6 +29,7 @@ interface LoginPageProps {
   onUsernameChange: (v: string) => void;
   onPasswordChange: (v: string) => void;
   onSubmit: (e: React.FormEvent) => void;
+  onExploreDemo: () => void;
   onRetryCheck: () => void;
   themePreference: ThemePreference;
   onChangeTheme: (pref: ThemePreference) => void;
@@ -44,6 +45,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onUsernameChange,
   onPasswordChange,
   onSubmit,
+  onExploreDemo,
   onRetryCheck,
   scopeNotice,
 }) => {
@@ -277,6 +279,21 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               </button>
             </form>
           )}
+
+          {/* Safe Isolated Judge Demo Entry */}
+          <div className="mt-5 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={onExploreDemo}
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300 dark:hover:bg-indigo-950/70"
+            >
+              <span>Explore Demo</span>
+            </button>
+            <p className="mt-2 text-center text-[11px] leading-4 text-slate-500 dark:text-slate-400">
+              Preview all console screens using isolated synthetic data. Zero production records
+              or credentials required.
+            </p>
+          </div>
 
           {authState === "server_error" && (
             <div className="mt-6 space-y-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">

@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from .api.chat_routes import router as chat_router
 from .api.eval_routes import router as eval_router
 from .api.health import router as health_router
+from .api.maintenance_routes import router as maintenance_router
 from .api.ops_routes import router as ops_router
 from .api.webhooks import router as webhooks_router
 from .config import get_settings, validate_runtime_settings
@@ -72,6 +73,7 @@ def create_app() -> FastAPI:
     app.include_router(health_router, prefix="/api")
     app.include_router(webhooks_router, prefix="/api")
     app.include_router(eval_router, prefix="/api")
+    app.include_router(maintenance_router, prefix="/api")
     app.include_router(ops_router, prefix="/api")
     app.include_router(chat_router, prefix="/api")
 

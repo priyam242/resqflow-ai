@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from threading import Lock
 from typing import Any
 
@@ -19,7 +20,13 @@ from ..safety.crypto import decrypt_secret, encrypt_secret
 from ..safety.pii import get_safe_logger
 from ..schemas.tms import NdrEventPayload
 from ..services.ndr_ingestion import upsert_ndr_event
-from ..tms.client import TmsClient, TmsClientError
+from ..tms.client import (
+    TmsClient,
+    TmsClientError,
+    TmsPermanentError,
+    TmsTimeoutError,
+    TmsTransientError,
+)
 
 logger = get_safe_logger(__name__)
 router = APIRouter(prefix="/eval", tags=["evaluation"])
@@ -67,6 +74,47 @@ class EvalTurnResponse(BaseModel):
     messages: list[EvalMessageOut]
 
 
+_AWB_SAFE_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
+
+
+def _http_exception_from_tms_error(exc: TmsClientError) -> HTTPException:
+    """Map upstream TMS errors to accurate, sanitized HTTP responses without tenant leakage."""
+    if isinstance(exc, TmsTimeoutError):
+        return HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Timed out communicating with upstream TMS.",
+        )
+    if isinstance(exc, TmsTransientError):
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Upstream TMS is temporarily unavailable or rate-limited.",
+        )
+    if isinstance(exc, TmsPermanentError):
+        if exc.status_code == status.HTTP_404_NOT_FOUND:
+            return HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Shipment or NDR not found for the supplied TMS key.",
+            )
+        if exc.status_code in {status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN}:
+            return HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Upstream TMS rejected the supplied tenant credentials.",
+            )
+        if exc.status_code in {status.HTTP_400_BAD_REQUEST, status.HTTP_422_UNPROCESSABLE_CONTENT}:
+            return HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid shipment query rejected by upstream TMS.",
+            )
+        return HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Upstream TMS returned an unexpected client error.",
+        )
+    return HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail="Failed to communicate with upstream TMS.",
+    )
+
+
 def _build_ndr_event_from_shipment(awb: str, shipment_data: dict[str, Any]) -> NdrEventPayload:
     customer = shipment_data.get("customer") or {}
     address = shipment_data.get("address") or {}
@@ -98,6 +146,19 @@ async def create_eval_conversation(
     db: Session = Depends(get_db_session),
 ) -> EvalCreateConversationResponse:
     """Fetch tenant-scoped NDR details from TMS, start outreach, and return conversation_id."""
+    clean_awb = body.awb.strip()
+    clean_key = body.tms_api_key.strip()
+    if not clean_awb or not _AWB_SAFE_RE.fullmatch(clean_awb):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid AWB format.",
+        )
+    if not clean_key:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Valid tms_api_key is required.",
+        )
+
     settings = get_settings()
     base_url = settings.TMS_BASE_URL.strip()
     if not base_url:
@@ -106,25 +167,26 @@ async def create_eval_conversation(
             detail="TMS_BASE_URL is not configured.",
         )
     tms_client = TmsClient(
-        api_key=body.tms_api_key,
+        api_key=clean_key,
         base_url=base_url,
         db=db,
         transport=_EVAL_TMS_TRANSPORT,
     )
 
     try:
-        events = await tms_client.fetch_ndr_by_awb(body.awb)
+        events = await tms_client.fetch_ndr_by_awb(clean_awb)
         if events:
             ndr_event = events[0]
         else:
-            shipment_data = await tms_client.get_shipment(body.awb)
-            ndr_event = _build_ndr_event_from_shipment(body.awb, shipment_data)
+            shipment_data = await tms_client.get_shipment(clean_awb)
+            ndr_event = _build_ndr_event_from_shipment(clean_awb, shipment_data)
     except TmsClientError as exc:
-        logger.warning("Eval conversation init TMS error for awb=%s", body.awb)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Failed to fetch shipment/NDR details from TMS.",
-        ) from exc
+        logger.warning(
+            "Eval conversation init TMS error for awb=%s type=%s",
+            clean_awb,
+            type(exc).__name__,
+        )
+        raise _http_exception_from_tms_error(exc) from exc
 
     shipment, _ = upsert_ndr_event(
         db,
@@ -135,11 +197,11 @@ async def create_eval_conversation(
 
     orchestrator = ConversationOrchestrator(db, tms_client)
     conversation, initial_text = orchestrator.start_outreach(shipment)
-    conversation.encrypted_tms_key = encrypt_secret(body.tms_api_key)
+    conversation.encrypted_tms_key = encrypt_secret(clean_key)
     db.commit()
 
     with _EVAL_KEY_LOCK:
-        _EVAL_TENANT_KEYS[conversation.id] = body.tms_api_key
+        _EVAL_TENANT_KEYS[conversation.id] = clean_key
 
     return EvalCreateConversationResponse(
         conversation_id=conversation.id,

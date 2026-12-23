@@ -68,7 +68,7 @@ coverage.xml
 pilot_pack/
 *pilot_pack*/
 *pilot*data*/
-data/
+/data/
 datasets/
 private/
 private_data/

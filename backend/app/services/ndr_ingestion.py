@@ -127,6 +127,7 @@ async def poll_and_reconcile_ndrs(
     tms_client: TmsClient,
     *,
     auto_outreach: bool = False,
+    max_pages: int | None = None,
 ) -> dict[str, int]:
     """Poll paginated open NDRs from TMS and upsert any missed events idempotently.
 
@@ -134,7 +135,10 @@ async def poll_and_reconcile_ndrs(
     uncontacted, non-opted-out shipment starts exactly one initial outreach conversation
     and never creates duplicate outreach across repeated polling runs.
     """
-    events = await tms_client.fetch_all_open_ndrs()
+    if max_pages is not None:
+        events = await tms_client.fetch_all_open_ndrs(max_pages=max_pages)
+    else:
+        events = await tms_client.fetch_all_open_ndrs()
     created_count = 0
     existing_count = 0
     outreach_started = 0

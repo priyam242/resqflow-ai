@@ -56,6 +56,7 @@ interface AppShellProps {
   themePreference: ThemePreference;
   onChangeTheme: (pref: ThemePreference) => void;
   scopeNotice: string;
+  demoMode?: boolean;
   headerActions?: React.ReactNode;
   children: React.ReactNode;
 }
@@ -71,6 +72,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   themePreference,
   onChangeTheme,
   scopeNotice,
+  demoMode = false,
   headerActions,
   children,
 }) => {
@@ -144,10 +146,14 @@ export const AppShell: React.FC<AppShellProps> = ({
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800/85">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-800 dark:text-white">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span className="truncate">Operator Access</span>
+              <span className="truncate">
+                {demoMode ? "Sandbox Demo Mode" : "Operator Access"}
+              </span>
             </div>
             <p className="mt-0.5 text-[11px] leading-4 text-slate-600 dark:text-slate-300">
-              {scopeNotice}
+              {demoMode
+                ? "Isolated synthetic showcase. Zero production DB or live TMS calls."
+                : scopeNotice}
             </p>
           </div>
         )}
@@ -191,13 +197,13 @@ export const AppShell: React.FC<AppShellProps> = ({
         <button
           type="button"
           onClick={onSignOut}
-          title="Sign Out"
+          title={demoMode ? "Exit Demo" : "Sign Out"}
           className={`flex w-full items-center gap-2 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 ${
             collapsed && !isMobile ? "justify-center px-2" : ""
           }`}
         >
           <LogOut className="h-3.5 w-3.5 shrink-0" />
-          {(!collapsed || isMobile) && <span>Sign Out</span>}
+          {(!collapsed || isMobile) && <span>{demoMode ? "Exit Demo" : "Sign Out"}</span>}
         </button>
       </div>
     </div>
@@ -250,10 +256,16 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <span className="inline-flex items-center gap-1">
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
-                        runtimeStatus ? "bg-emerald-500" : "bg-amber-500"
+                        demoMode
+                          ? "bg-amber-500"
+                          : runtimeStatus
+                          ? "bg-emerald-500"
+                          : "bg-amber-500"
                       }`}
                     />
-                    {runtimeStatus
+                    {demoMode
+                      ? "Isolated Demo Mode · Synthetic Browser Data (No Live Writes)"
+                      : runtimeStatus
                       ? `API Connected · ${runtimeStatus.database_dialect}`
                       : "Connecting..."}
                   </span>
