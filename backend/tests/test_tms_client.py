@@ -24,11 +24,13 @@ from app.models.shipment import Shipment, ShipmentTimelineEvent  # noqa: E402
 from app.schemas.tms import (  # noqa: E402
     AddressUpdateRequest,
     ReattemptRequest,
+    ShipmentResponse,
     validate_ist_reattempt_date,
 )
 from app.tms.client import (  # noqa: E402
     PincodeNotServiceableError,
     TmsClient,
+    _reconcile_reattempt,
     hash_api_key,
 )
 from app.tms.rate_limiter import PerKeyRateLimiter  # noqa: E402
@@ -302,3 +304,146 @@ def test_retry_reuses_exact_same_idempotency_key_when_not_yet_applied() -> None:
     asyncio.run(client.schedule_reattempt("AWB_RETRY_1", req))
     assert len(seen_keys) == 2
     db.close()
+
+
+def test_reconcile_reattempt_observed_next_attempt_exact_and_malformed() -> None:
+    """Reattempt reconciliation matches exact normalized next_attempt.{date,slot} and rejects malformed."""
+    payload = {"date": "2026-12-23", "slot": "morning"}
+
+    # Exact & whitespace/case-normalized match on observed sandbox shape
+    assert _reconcile_reattempt(
+        {"next_attempt": {"date": "2026-12-23", "slot": "morning"}}, payload
+    ) is True
+    assert _reconcile_reattempt(
+        {"next_attempt": {"date": " 2026-12-23 ", "slot": " Morning "}}, payload
+    ) is True
+
+    # Schema preserves observed next_attempt dict cleanly
+    parsed = ShipmentResponse.model_validate(
+        {
+            "awb": "SYNTH_NA_1",
+            "status": "reattempt_scheduled",
+            "next_attempt": {"date": "2026-12-23", "slot": "morning"},
+            "timeline": [],
+        }
+    )
+    assert parsed.next_attempt == {"date": "2026-12-23", "slot": "morning"}
+
+    # Mismatching date or slot -> False (even if timeline mentions target date/slot)
+    assert _reconcile_reattempt(
+        {
+            "next_attempt": {"date": "2026-12-24", "slot": "morning"},
+            "timeline": [{"event": "2026-12-23 morning"}],
+        },
+        payload,
+    ) is False
+    assert _reconcile_reattempt(
+        {"next_attempt": {"date": "2026-12-23", "slot": "evening"}}, payload
+    ) is False
+
+    # Malformed / unknown shapes -> False
+    malformed_cases = [
+        {"next_attempt": "2026-12-23 morning"},
+        {"next_attempt": ["2026-12-23", "morning"]},
+        {"next_attempt": 12345},
+        {"next_attempt": {}},
+        {"next_attempt": {"date": "2026-12-23"}},
+        {"next_attempt": {"slot": "morning"}},
+        {"next_attempt": {"date": None, "slot": "morning"}},
+        {"next_attempt": {"date": 20261223, "slot": "morning"}},
+        {"next_attempt": {"date": "", "slot": "morning"}},
+        {"next_attempt": {"date": "2026-12-23", "slot": ""}},
+        {"next_attempt": {"date": "2026-12-23T00:00:00", "slot": "morning"}},
+        # Also reject empty payload even if shipment has next_attempt=None + timeline
+        {"next_attempt": None, "timeline": [{"note": "2026-12-23 morning"}]},
+    ]
+    for ship in malformed_cases[:-1]:
+        assert _reconcile_reattempt(ship, payload) is False
+    assert _reconcile_reattempt(malformed_cases[-1], {"date": "", "slot": ""}) is False
+
+
+def test_lost_response_reconciles_via_observed_next_attempt_and_retries_only_when_unapplied() -> None:
+    """Lost response reconciles via next_attempt.{date,slot} with 1 POST; unapplied triggers retry with same key."""
+    valid_date = _next_valid_non_sunday_ist()
+    valid_date_str = valid_date.isoformat()
+
+    async def noop_sleep(_: float) -> None:
+        return None
+
+    # Scenario A: POST response lost after TMS saved next_attempt -> 1 POST only, reconciled=True
+    db_a = _make_memory_db()
+    db_a.add(Shipment(awb="AWB_NA_LOST", status="open", tms_api_key_hash=hash_api_key("key-na-a")))
+    db_a.commit()
+    posts_a: list[str] = []
+
+    def handler_a(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST":
+            posts_a.append(req.headers.get("Idempotency-Key", ""))
+            raise httpx.ReadTimeout("socket drop after server commit", request=req)
+        if req.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "awb": "AWB_NA_LOST",
+                    "status": "reattempt_scheduled",
+                    "next_attempt": {"date": valid_date_str, "slot": "afternoon"},
+                    "timeline": [],
+                },
+            )
+        return httpx.Response(404)
+
+    client_a = TmsClient(
+        api_key="key-na-a",
+        base_url="https://tms.example.test",
+        db=db_a,
+        transport=httpx.MockTransport(handler_a),
+        sleep=noop_sleep,
+    )
+    res_a = asyncio.run(
+        client_a.schedule_reattempt("AWB_NA_LOST", ReattemptRequest(date=valid_date, slot="afternoon"))
+    )
+    assert res_a["reconciled"] is True
+    assert len(posts_a) == 1
+    rec_a = db_a.scalar(select(TmsIdempotencyRecord).where(TmsIdempotencyRecord.awb == "AWB_NA_LOST"))
+    assert rec_a is not None
+    assert rec_a.status == "reconciled"
+    assert rec_a.idempotency_key == posts_a[0]
+    db_a.close()
+
+    # Scenario B: POST #1 lost AND GET returns next_attempt=None (not applied) -> retries with same Idempotency-Key
+    db_b = _make_memory_db()
+    db_b.add(Shipment(awb="AWB_NA_RETRY", status="open", tms_api_key_hash=hash_api_key("key-na-b")))
+    db_b.commit()
+    posts_b: list[str] = []
+
+    def handler_b(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST":
+            posts_b.append(req.headers.get("Idempotency-Key", ""))
+            if len(posts_b) == 1:
+                raise httpx.ReadTimeout("timeout before server write", request=req)
+            return httpx.Response(200, json={"status": "reattempt_scheduled"})
+        if req.method == "GET":
+            return httpx.Response(
+                200,
+                json={"awb": "AWB_NA_RETRY", "status": "open", "next_attempt": None, "timeline": []},
+            )
+        return httpx.Response(404)
+
+    client_b = TmsClient(
+        api_key="key-na-b",
+        base_url="https://tms.example.test",
+        db=db_b,
+        transport=httpx.MockTransport(handler_b),
+        sleep=noop_sleep,
+    )
+    res_b = asyncio.run(
+        client_b.schedule_reattempt("AWB_NA_RETRY", ReattemptRequest(date=valid_date, slot="afternoon"))
+    )
+    assert res_b["status"] == "reattempt_scheduled"
+    assert len(posts_b) == 2
+    assert posts_b[0] and posts_b[0] == posts_b[1]
+    rec_b = db_b.scalar(select(TmsIdempotencyRecord).where(TmsIdempotencyRecord.awb == "AWB_NA_RETRY"))
+    assert rec_b is not None
+    assert rec_b.status == "succeeded"
+    assert rec_b.attempt_count == 2
+    db_b.close()

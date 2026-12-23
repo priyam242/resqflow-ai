@@ -68,11 +68,16 @@ _NO_PROMISE_PHRASES = (
     "waive",
     "chhoot",
     "choot",
+    "paise wapas",
+    "paisa wapas",
+    "paise refund",
+    "पैसे वापस",
     "छूट",
     "रिफंड",
     "मुफ्त डिलीवरी",
     "தள்ளுபடி",
     "பணம் திரும்ப",
+    "பணம் திருப்பி",
 )
 
 _OFF_TOPIC_PHRASES = (

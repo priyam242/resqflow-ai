@@ -1,25 +1,27 @@
 # ResQFlow AI — Architecture Specification
 
-> **Status Legend:** Every component below reflects local prototype code (incomplete checkpoint — **not** production-ready). Automated tests run against **mocked TMS/Gemini transports and SQLite**; real **TMS sandbox, Gemini API, Supabase PostgreSQL, and Render** integrations remain **unverified**. Scheduled reattempts/actions represent customer-confirmed intents, **not** confirmed deliveries. See `README.md` for known security, privacy, scheduling, and concurrency limitations.
+> **Pilot Pack v1.1 Contract Note:** Each sandbox `tms_api_key` receives its own copy of 2,000 NDR events with a tenant-specific AWB/NDR ID prefix and fresh attempt timestamps. `ResQFlow AI` never hardcodes sample AWBs/NDR prefixes, always scopes DB records and idempotency keys by `tms_api_key_hash`, uses targeted `GET /v1/ndr?awb={awb}` in `/api/eval/conversations`, and paginates `GET /v1/ndr` up to `next_page is None` for full 2,000-event ingestion. Render cloud production deployment remains **unverified** until Phase 4 deploy. Scheduled reattempts/actions represent customer-confirmed intents, **not** confirmed deliveries (`confirmed_deliveries_count` and `cost_per_confirmed_rescued_shipment_inr` remain `null` until downstream delivery confirmation exists). See `README.md` for known security, privacy, scheduling, and concurrency limitations.
 
-## 1. Adaptive Intelligence Pipeline (Planned)
+## 1. Adaptive Intelligence Pipeline (Implemented)
 
 ```mermaid
 flowchart TD
-    Msg["CUSTOMER MESSAGE (EN / HI / Hinglish / TA)"] --> Safety["Safety & Opt-Out Check (STOP / Abuse / Off-Topic / PII Mask)"]
-    Safety --> Ctx["Conversation Context Loader"]
+    Msg["CUSTOMER MESSAGE (EN / HI / Hinglish / TA)"] --> Safety["Safety & Opt-Out Check (STOP immediate local persist / Abuse / No-Promise / Off-Topic)"]
+    Safety --> Ctx["Conversation Context Loader (Takeover / State / Language)"]
     Ctx --> G1["Gate 1: Deterministic Python Rules (Match?)"]
-    G1 -->|"Yes"| Val["Deterministic Python Validation (IST Dates / Pincode / Slots)"]
-    G1 -->|"No"| G2["Gate 2: Human-Approved Patterns Knowledge Base (Match?)"]
+    G1 -->|"Yes"| Val["Deterministic Python Validation (IST Dates / Pincode / Required Slots)"]
+    G1 -->|"No"| G2["Gate 2: Human-Approved Structured Cue Patterns KB (Match?)"]
     G2 -->|"Yes"| Val
-    G2 -->|"No"| G3["Gate 3: External AI Fallback (Gemini - PII-Masked -> Pydantic JSON)"]
+    G2 -->|"No"| Priv["Fail-Closed Privacy & Cue Extractor"]
+    Priv -->|"No Safe Cues / Blocked"| Clarify["Safe Clarification Template (0 AI calls)"]
+    Priv -->|"Allowlisted Cues Only"| G3["Gate 3: External AI Fallback (Gemini -> ExtractedIntentSchema JSON)"]
     G3 --> Val
-    G3 -->|"PII-Free Candidate"| Learn["Human Approval in Ops Console -> Knowledge Base"]
-    Val --> Confirm["Explicit Customer Confirmation Engine"]
+    G3 -->|"Generalized Cue Candidate"| Learn["Human Review (Approve/Reject) in Ops Console -> Gate 2 KB"]
+    Val --> Confirm["Explicit Customer Confirmation Engine (STOP bypasses)"]
     Confirm -->|"Confirmed"| TMS["Idempotent TMS Write-Back (Bearer + Idempotency-Key)"]
-    Confirm -->|"Needs Reply / Clarification"| Resp["Template-Based Multilingual Final Response"]
-    TMS --> Resp
-    TMS --> DB["Supabase PostgreSQL (SQLAlchemy 2)"]
+    TMS -->|"Confirmed"| Resp["Truthful Multilingual Final Response"]
+    TMS -->|"Permanent 4xx / Transient Unknown"| Handoff["Truthful Escalation / Unverified-Outcome Handoff to Human Ops"]
+    TMS --> DB["PostgreSQL / SQLite (SQLAlchemy 2)"]
 ```
 
 ## 2. Implemented vs. Planned Components
@@ -38,48 +40,51 @@ flowchart TD
 | Adaptive Intelligence | `backend/app/intelligence/` | **Implemented (Phase 3)** | Dynamic `en`/`hi`/`hinglish`/`ta` detection, 3-gate pipeline (rules -> KB -> PII-masked Gemini), confirmation orchestrator |
 | Eval API & Harness | `backend/app/api/eval_routes.py`, `evaluation/run_eval.py` | **Implemented (Phase 3)** | Env-flagged `/api/eval/*` judge endpoints & 300-conversation simulated-TMS harness |
 | Ops API & Frontend Console | `backend/app/api/ops_routes.py`, `chat_routes.py`, `frontend/` | **Implemented (Phase 4)** | Real SQL metrics, masked queue, Human Takeover, Voice IVR fallback, live sandbox bootstrapper, Pattern KB & Brand UI, single-origin static SPA serving |
-| Cloud Deployment | `render.yaml`, `scripts/render_build.sh`, `backend/app/database.py` | **Implemented (Phase 5)** | Render single-origin free-tier blueprint, LF build script, Supabase port 6543 PgBouncer `prepare_threshold=None` & SSL |
+| Cloud Deployment | `render.yaml`, `scripts/render_build.sh`, `backend/app/database.py` | **Implemented (Local Config)** | Render single-origin blueprint, LF build script, Neon PostgreSQL direct & pooled (`prepare_threshold=None` & SSL) readiness |
 
-## 3. Proposed Data Flow (Planned)
-1. **NDR Ingestion & Outreach:** Polling worker queries TMS (`next_page` pagination) for failed COD shipments and initiates outreach within 30 minutes.
-2. **Adaptive 3-Gate Message Processing:**
-   - **Safety & Opt-Out Check:** Enforce `STOP` opt-out, mask PII in logs, close abusive threads politely without TMS writes, redirect off-topic queries, and enforce the 1-reminder cap before human escalation.
-   - **Gate 1 (Python Rules):** Fast deterministic matching for explicit keywords, slots (`morning`, `afternoon`, `evening`), pincodes, and dates.
-   - **Gate 2 (Human-Approved Patterns KB):** Lookup against verified, PII-free multilingual patterns previously approved by operators.
-   - **Gate 3 (External AI Fallback):** Invoked only for unfamiliar or ambiguous English/Hindi/Hinglish/Tamil expressions (including Unicode scripts). Strips phone numbers and raw addresses, returns structured JSON validated by Pydantic.
-3. **Deterministic Validation & Confirmation Engine:** Python validates `Asia/Kolkata` dates (`today` to `+3 days`, no Sundays), pincodes, and structured local address collection, then requires explicit customer confirmation before any write.
-4. **Idempotent TMS Write-Back & Reconciliation:** Deterministic service persists/reuses a single `Idempotency-Key`, sends the TMS update, and polls to reconcile dropped webhooks or lost write responses.
+## 3. Runtime Data Flow, Polling & Reminder Lifecycle
+1. **NDR Ingestion & Outreach:** Manual sandbox bootstrap (`POST /api/ops/sandbox/bootstrap`), `/api/eval/conversations` (`GET /v1/ndr?awb=...`), or scheduled background polling (`run_maintenance_cycle` -> `poll_and_reconcile_ndrs(..., auto_outreach=True)` when `BACKGROUND_WORKER_ENABLED=true`) ingests NDRs and sends at most **1** initial localized outreach message per non-opted-out shipment (repeated polls never spawn duplicate conversations).
+2. **Reminder & Escalation Lifecycle (`services/reminders.py`):** After `REMINDER_DELAY_MINUTES` (default `60`) of inactivity with no customer reply, STOP, RTO, or human takeover, `process_no_reply_reminders()` sends **at most 1 polite reminder** (`reminder_sent=True`). A second inactivity window with no reply escalates cleanly to `state="escalated_no_reply"`, `assigned_mode="human"`, `resolved_outcome="no_reply"`, leaving `resolved_at=None`.
+3. **Adaptive 3-Gate Message Processing:**
+   - **Human Takeover & Opted-Out Short-Circuit:** Opted-out threads and `assigned_mode == "human"` conversations suppress automated replies.
+   - **Safety & Opt-Out Check (`guardrails.py`):** Abuse triggers polite closure + human escalation; off-topic and discount/refund requests trigger deterministic guardrail replies with zero TMS writes. **`STOP` Exception:** Immediately commits `shipment.opted_out = True` and suppresses future messages/reminders *before* calling TMS `POST /v1/shipments/{awb}/opt-out`; if TMS fails, local suppression remains active and status stays `opted_out_sync_pending`.
+   - **Gate 1 (`rules_engine.py`):** Deterministic multilingual extraction for slots (`morning`/`afternoon`/`evening`), IST dates, pincodes, structured addresses, RTO, prepaid, and negation/ambiguity guards.
+   - **Gate 2 (`pattern_kb.py`):** Queries only active `ApprovedPattern` rows (`is_active=True`, never unapproved candidates). Uses the same `CuePatternSpec` (`cue_tags`, `has_negation`, `has_uncertainty`, `allowed_states`, relative `day_offset` 0..3 + `slot`) as candidate learning, resolving `day_offset` dynamically against `Asia/Kolkata` `today_ist`. **Compatibility decision:** Legacy literal-text patterns and malformed/stale calendar-date rows are safely skipped at runtime without guessing.
+   - **Gate 3 (`llm_fallback.py` + `pii.py`):** Runs only when Gate 1 and Gate 2 return no match AND `build_allowlisted_llm_representation()` produces safe cues. **Cue-Only AI Limitation:** Raw customer text, names, addresses, phone numbers, AWBs, and history are never sent to Gemini—only a 6-field allowlisted JSON cue object (`language`, `ndr_reason_code`, `conversation_state`, `cue_tags`, `has_negation`, `has_uncertainty`). Messages lacking recognizable cues fall back safely to clarification (`insufficient_safe_cues_for_llm`) without calling Gemini; thus Gemini cannot understand novel idioms outside the cue taxonomy. Output is validated against `ExtractedIntentSchema`, guarded against negation/uncertainty polarity flips, and checked against `MIN_LLM_CONFIDENCE = 0.70` (a schema-bounded gate heuristic, **not** a calibrated probability of correctness).
+3. **Validation, Confirmation & TMS Failure Handling:** Required slots are validated before execution; missing/malformed slots reset pending state and clarify instead of raising `KeyError`. Inside `_execute_confirmed_action()` and pincode checks, TMS errors do not bubble as HTTP 500s or report false confirmation:
+   - `TmsPermanentError` (4xx) escalates to `human_active` without resolving the thread and informs the customer of a system issue.
+   - `TmsTransientError` (exhausted retries/timeouts with no verified `GET` reconciliation) leaves `TmsIdempotencyRecord.status == "pending"`, preserves `pending_action`, records an `*_tms_outcome_unknown` timeline event, escalates to `human_active`, and truthfully tells the customer the write outcome could not be verified yet.
 
-## 4. Safe Pattern Learning Loop (Human-in-the-Loop — Planned)
-`Unknown message -> External AI extraction -> Python validation -> PII-free Pattern Candidate -> Human Approval in Ops Console -> Reusable Knowledge Base`
-- Automatic blind learning is **prohibited**: candidates enter Gate 2 only after an operator reviews and approves them in the Ops Console, ensuring zero PII leakage and zero policy drift.
+## 4. Safe Pattern Learning Loop (Human-in-the-Loop)
+`Unknown cue-bearing message -> Cue-only Gemini extraction -> Python validation & relative-slot extraction -> Generalized PII-free PatternCandidate (status="pending_approval") -> Explicit Human Approval/Rejection in Ops Console -> Active ApprovedPattern KB`
+- Candidates are **never** auto-approved or used before approval. Only `pending_approval` candidates can be approved or rejected (`HTTP 409` otherwise).
+- Direct pattern creation (`POST /api/ops/patterns` and the Ops UI form) accepts only allowlisted `cue_tags`, `language`, `intent`, and relative slots (`day_offset` 0..3 + `slot` for reattempt), rejecting raw customer text and incomplete slots with `HTTP 422`. Regex scrubbing is defense-in-depth and does not guarantee removal of all unstructured PII, which is why raw text entry is disallowed.
 
-## 5. Proposed Database Entities (Planned)
-- `shipments`: `awb` (unique), `ndr_id`, `payment_mode`, `reason_code`, `attempt_number`, `preferred_language`, `current_status`, `final_delivery_status`, `last_synced_at`.
-- `conversations`: `id`, `shipment_id`, `state`, `channel`, `opted_out`, `reminder_count`, `human_takeover`, `resolved_at`, `created_at`.
-- `messages`: `id`, `conversation_id`, `sender` (`customer` | `ai` | `ops`), `redacted_text`, `gate_used`, `detected_intent`, `created_at`.
-- `tms_actions`: `id`, `shipment_id`, `action_type`, `idempotency_key` (unique), `request_payload`, `status` (`pending` | `succeeded` | `failed`), `attempts`, `created_at`.
-- `pattern_candidates`: `id`, `normalized_pattern`, `language`, `mapped_intent`, `status` (`pending` | `approved` | `rejected`), `approved_by`, `created_at`.
-- `escalation_events`: `id`, `conversation_id`, `reason`, `assigned_operator`, `created_at`.
+## 5. Implemented Database Entities (ORM Tables in `backend/app/models/`)
+- `shipments`: Tenant-scoped (`UniqueConstraint("tms_api_key_hash", "awb")`), `ndr_id`, `payment_mode`, `reason_code`, `preferred_language`, `status`, `opted_out`.
+- `conversations`: `id`, `shipment_id`, `awb`, `tms_api_key_hash`, `state`, `assigned_mode`, `pending_action`, `pending_payload_json`, `resolved_outcome`, `reminder_sent`, `encrypted_tms_key`, `llm_calls_count`, `estimated_cost_inr`, `resolved_at`.
+- `messages`: `id`, `conversation_id`, `sender`, `text`, `intent_detected`, `resolution_source`.
+- `shipment_timeline_events`: Chronological non-PII audit trail.
+- `tms_idempotency_records`: `logical_action_key` (unique), `idempotency_key`, `awb`, `action_type`, `status` (`pending` | `succeeded` | `reconciled` | `failed_permanent`), `attempt_count`.
+- `approved_patterns` & `pattern_candidates`: Cue-only signatures and `CuePatternSpec` JSON; `status` (`pending_approval` | `approved` | `rejected`), `reviewed_by`, `usage_count`.
+- `brand_configs`: Per-brand `tone`, `allowed_actions_json`, `languages_json`.
 
 ## 6. Separation of Python Deterministic Ownership vs. External AI
-- **Python Deterministically Owns:** `Asia/Kolkata` date calculations (`today` to `+3 days`, Sundays prohibited), pincode validation, structured local address collection, explicit customer confirmation state machine, `STOP` opt-out, API retries/backoff, `Idempotency-Key` persistence, approved pattern lookup, template responses, and all TMS writes.
-- **External AI (Gemini) Only Handles:** Ambiguous/unfamiliar multilingual intent & slot extraction into strict Pydantic schemas. It never accesses customer phone numbers/addresses and never executes TMS writes.
+- **Python Deterministically Owns:** `Asia/Kolkata` date calculations (`today` to `+3 days`, Sundays prohibited), pincode validation, structured local address collection, explicit customer confirmation state machine, `STOP` opt-out, API retries/backoff, `Idempotency-Key` persistence, approved cue-pattern lookup, template responses, and all TMS writes.
+- **External AI (Gemini) Only Handles:** Disambiguating allowlisted cue tags + context/polarity metadata into `ExtractedIntentSchema` JSON. It never sees raw customer messages/PII and never executes TMS writes.
 
-## 7. Rate Limits, Retries, and Idempotency Strategy (Planned)
-- **Configurable Auth:** `TMS_BASE_URL` and Bearer token loaded strictly from `Settings`.
-- **Rate Limiter:** Capped at **30 requests/minute per API key**.
-- **HTTP 429 & Transient 5xx:** Respect `Retry-After` on 429; use bounded exponential backoff on 5xx/timeouts.
-- **Lost Write Responses:** Persist a unique `Idempotency-Key` in `tms_actions` before the first write attempt and reuse it identically across retries so deliveries are never double-booked.
-- **Webhook Drop Resilience:** Periodic polling via `next_page` reconciles true delivery status.
+## 7. Rate Limits, Retries, and Idempotency Strategy
+- **Explicit Configuration:** `TMS_BASE_URL` and Bearer token must be explicitly configured; `/api/eval/*`, `/api/ops/*`, and `/api/chat/*` fail closed (`HTTP 503`) with zero outbound calls when `TMS_BASE_URL` is blank.
+- **Rate Limiter:** Process-local cap at **30 requests/minute per API key** (`rate_limiter.py`); multi-worker coordination is not shared across separate OS processes.
+- **HTTP 429 & Transient 5xx/Timeouts:** Respect `Retry-After` on 429; check `GET /v1/shipments/{awb}` reconciliation on timeout/5xx before retrying. Ambiguous/mismatched `GET` responses remain unknown (never claimed applied or definitively unapplied) and retry up to `max_attempts=4` using the persisted `Idempotency-Key`. Server-side deduplication across real dropped responses on live TMS and `SELECT ... FOR UPDATE` concurrency under live PostgreSQL remain **unverified** (mocked/SQLite tests only verify in-process `asyncio.Lock` and SQLite state transitions).
 
 ## 8. Privacy and Safety Design
-- Never send customer phone numbers or raw street addresses to external LLMs; mask PII in prompts and logs.
+- Never send customer phone numbers, raw street addresses, names, or free-form customer text to external LLMs; mask PII in API responses and logs.
 - Never promise refunds, discounts, or free delivery; never invent payment links (TMS owns payment links).
-- Maximum 1 automated reminder before human escalation; polite close without TMS writes on abuse; redirect off-topic queries.
+- Maximum 1 automated reminder before human escalation (`process_no_reply_reminders`); polite close without TMS writes on abuse; redirect off-topic queries.
 
-## 9. Proposed Evaluation API Contracts (Planned — Gated by `EVAL_ENABLED`)
-Evaluation endpoints are **not implemented in Phase 1**. In a later phase, they will mount only when `EVAL_ENABLED=true`:
+## 9. Evaluation API Contracts (Implemented — Gated by `EVAL_ENABLED`)
+Mounted in `backend/app/api/eval_routes.py` (`HTTP 404` when `EVAL_ENABLED=false`; `HTTP 503` when `TMS_BASE_URL` is blank):
 
 ### `POST /api/eval/conversations`
 - **Input:**
@@ -111,6 +116,10 @@ Evaluation endpoints are **not implemented in Phase 1**. In a later phase, they 
   }
   ```
 
-## 10. Deployment Trade-Offs (Planned)
+## 10. Deployment Trade-Offs & Scaling Limitations
 - **Render Single-Origin (Preferred):** FastAPI serves compiled React (`frontend/dist`) alongside `/api/*`, eliminating production CORS complexity and simplifying single-service deployment. Trade-off: frontend and backend deploy as one unit.
-- **Supabase PostgreSQL:** Managed persistent Postgres without requiring Docker for local development.
+- **Neon PostgreSQL:** Managed serverless PostgreSQL (direct and pooled PgBouncer URLs) without requiring Docker for local SQLite development.
+- **Scaling & Operational Limitations:**
+  - `PerKeyRateLimiter` (30 req/min/key) and `_INFLIGHT_WRITE_LOCKS` operate per-process; Render web deployments run `--workers 1` cleanly, whereas horizontal scaling across workers requires external rate-limit state (PostgreSQL `SELECT ... FOR UPDATE` protects DB writes, and `pg_try_advisory_lock` serializes maintenance jobs on direct PostgreSQL URLs, failing closed on `-pooler.` URLs).
+  - No Alembic migration suite exists (`Base.metadata.create_all()` creates missing tables safely on startup).
+  - Render free-tier web instances sleep after inactivity, pausing in-process background polling until traffic wakes the dyno (`BACKGROUND_WORKER_ENABLED=false` safely by default).

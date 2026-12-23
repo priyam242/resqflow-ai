@@ -7,6 +7,8 @@ from typing import Any
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
+from ..intelligence.orchestrator import ConversationOrchestrator
+from ..models.conversation import Conversation
 from ..models.shipment import Shipment, ShipmentTimelineEvent
 from ..safety.pii import get_safe_logger
 from ..schemas.tms import NdrEventPayload
@@ -120,14 +122,26 @@ def upsert_ndr_event(
     return existing, False
 
 
-async def poll_and_reconcile_ndrs(db: Session, tms_client: TmsClient) -> dict[str, int]:
-    """Poll paginated open NDRs from TMS and upsert any missed events idempotently."""
+async def poll_and_reconcile_ndrs(
+    db: Session,
+    tms_client: TmsClient,
+    *,
+    auto_outreach: bool = False,
+) -> dict[str, int]:
+    """Poll paginated open NDRs from TMS and upsert any missed events idempotently.
+
+    When auto_outreach=True (used by the background maintenance cycle), ensures each
+    uncontacted, non-opted-out shipment starts exactly one initial outreach conversation
+    and never creates duplicate outreach across repeated polling runs.
+    """
     events = await tms_client.fetch_all_open_ndrs()
     created_count = 0
     existing_count = 0
+    outreach_started = 0
+    orchestrator = ConversationOrchestrator(db, tms_client) if auto_outreach else None
 
     for event in events:
-        _, created = upsert_ndr_event(
+        shipment, created = upsert_ndr_event(
             db,
             event,
             tenant_key_hash=tms_client.key_hash,
@@ -138,8 +152,22 @@ async def poll_and_reconcile_ndrs(db: Session, tms_client: TmsClient) -> dict[st
         else:
             existing_count += 1
 
-    return {
+        if orchestrator is not None and not shipment.opted_out:
+            existing_conv = db.scalar(
+                select(Conversation).where(
+                    Conversation.shipment_id == shipment.id,
+                    Conversation.tms_api_key_hash == shipment.tms_api_key_hash,
+                )
+            )
+            if existing_conv is None:
+                orchestrator.start_outreach(shipment)
+                outreach_started += 1
+
+    summary: dict[str, int] = {
         "fetched": len(events),
         "created": created_count,
         "existing": existing_count,
     }
+    if auto_outreach:
+        summary["outreach_started"] = outreach_started
+    return summary

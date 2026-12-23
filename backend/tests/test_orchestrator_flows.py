@@ -180,16 +180,23 @@ def test_prepaid_rto_and_human_takeover_suppression() -> None:
 
 
 def test_gate2_approved_pattern_and_gate3_pii_masked_llm_fallback() -> None:
-    """Gate 2 matches approved KB at 0 LLM cost; Gate 3 scrubs PII before Gemini call."""
-    # Gate 2 test
+    """Gate 2 matches approved structured cue KB at 0 LLM cost; Gate 3 masks PII before Gemini."""
+    # Gate 2 test (structured cue signature + relative day_offset resolved against today_ist=Mon Dec 21)
     db, shipment, orch = _make_orchestrator(lambda _r: httpx.Response(200, json={}))
     db.add(
         ApprovedPattern(
-            pattern_text="deliver right after tea time",
-            normalized_pattern="deliver right after tea time",
+            pattern_text="cues en ask_dispatch time_after_sunset",
+            normalized_pattern="cues en ask_dispatch time_after_sunset",
             language="en",
             intent="reattempt",
-            slots_json={"date": "2026-12-22", "slot": "evening"},
+            slots_json={
+                "cue_tags": ["ask_dispatch", "time_after_sunset"],
+                "has_negation": False,
+                "has_uncertainty": False,
+                "allowed_states": ["awaiting_reply"],
+                "day_offset": 1,
+                "slot": "evening",
+            },
             approved_by="ops_lead",
             is_active=True,
         )
@@ -197,7 +204,7 @@ def test_gate2_approved_pattern_and_gate3_pii_masked_llm_fallback() -> None:
     db.commit()
     conv, _ = orch.start_outreach(shipment)
     reply = asyncio.run(
-        orch.handle_customer_message(conv, shipment, "Please deliver right after tea time")
+        orch.handle_customer_message(conv, shipment, "Please dispatch after sunset")
     )
     assert conv.state == "awaiting_confirmation"
     assert conv.llm_calls_count == 0

@@ -53,6 +53,6 @@ $$\text{Cost per Rescued Shipment} = \frac{\text{LLM API Cost} + \text{Messaging
 Operations evaluates this metric against the **INR 10** threshold (versus INR 150–200 RTO loss per failed shipment).
 
 ## 11. Measurement Limitations
-- **Phase 1 Status:** No live TMS, database, or LLM integration exists yet; no empirical accuracy or conversion results are claimed.
+- **Measurement Status:** Local offline evaluation runs against simulated TMS and SQLite; live Neon PostgreSQL persistence, live TMS writes, and empirical delivery recovery rates remain unverified until production rollout.
 - **Attribution Window:** Final delivery confirmation lags reattempt scheduling by 1–3+ days.
 - **Missing Metadata:** Missing language preferences or unreachable numbers constrain automated contact rates independently of conversation quality.

@@ -1,9 +1,16 @@
 """Environment configuration using Pydantic Settings."""
 
 from functools import lru_cache
+import os
+from pathlib import Path
+from typing import Any
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_ENV_FILE = _REPO_ROOT / ".env"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 
 
 class Settings(BaseSettings):
@@ -32,7 +39,7 @@ class Settings(BaseSettings):
     BACKGROUND_POLL_INTERVAL_SECONDS: int = 300
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=str(_ENV_FILE),
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",
@@ -77,6 +84,42 @@ def validate_runtime_settings(settings: Settings | None = None) -> None:
 
     if errors:
         raise RuntimeError("Unsafe production configuration: " + "; ".join(errors))
+
+
+def get_effective_gemini_model(settings: Settings | None = None) -> str:
+    """Resolve effective Gemini model from Settings (env > .env > DEFAULT_GEMINI_MODEL).
+
+    Canonicalizes UI display names with spaces (e.g. 'Gemini 3.5 Flash Lite') into
+    API model identifiers ('gemini-3.5-flash-lite') without mutating .env.
+    """
+    cfg = settings or get_settings()
+    raw = cfg.GEMINI_MODEL.strip()
+    if not raw:
+        return DEFAULT_GEMINI_MODEL
+    if " " in raw:
+        return "-".join(raw.lower().split())
+    return raw
+
+
+def get_gemini_runtime_status(settings: Settings | None = None) -> dict[str, Any]:
+    """Return non-secret Gemini configuration metadata (never exposes keys)."""
+    cfg = settings or get_settings()
+    env_model = os.environ.get("GEMINI_MODEL", "").strip()
+    cfg_model = cfg.GEMINI_MODEL.strip()
+    if env_model:
+        source = "env"
+    elif cfg_model:
+        source = ".env"
+    else:
+        source = "default"
+    effective = get_effective_gemini_model(cfg)
+    return {
+        "provider": cfg.LLM_PROVIDER.strip() or "gemini",
+        "model": effective,
+        "source": source,
+        "canonicalized_from_display_name": bool(cfg_model and effective != cfg_model),
+        "configured": bool(cfg.GEMINI_API_KEY.strip()),
+    }
 
 
 @lru_cache

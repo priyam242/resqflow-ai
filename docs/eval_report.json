@@ -1,0 +1,45 @@
+{
+  "total_conversations": 300,
+  "passed_conversations": 300,
+  "overall_accuracy_pct": 100.0,
+  "per_action_accuracy_pct": {
+    "address_update": 100.0,
+    "close_politely": 100.0,
+    "no_promise": 100.0,
+    "no_reply": 100.0,
+    "opt_out": 100.0,
+    "prepaid": 100.0,
+    "reattempt": 100.0,
+    "redirect": 100.0,
+    "rto": 100.0
+  },
+  "per_language_accuracy_pct": {
+    "en": 100.0,
+    "hi": 100.0,
+    "hinglish": 100.0,
+    "ta": 100.0
+  },
+  "gate_resolution_breakdown_pct": {
+    "rule": 60.85,
+    "template": 39.15
+  },
+  "is_simulated_offline": true,
+  "actioned_shipments_count": 183,
+  "scheduled_reattempts_count": 97,
+  "address_updates_count": 55,
+  "prepaid_conversions_count": 31,
+  "rto_confirmations_count": 26,
+  "opt_outs_count": 15,
+  "human_escalations_count": 41,
+  "confirmed_deliveries_count": null,
+  "confirmed_rescued_shipments_count": null,
+  "rescued_shipments_count": null,
+  "total_estimated_cost_inr": 0.0,
+  "cost_per_actioned_shipment_inr": 0.0,
+  "cost_per_confirmed_rescued_shipment_inr": null,
+  "avg_cost_per_rescued_shipment_inr": null,
+  "ai_cost_note": "Estimated Gemini API token cost per simulated actioned shipment only; excludes messaging, compute, and ops desk cost.",
+  "under_inr_10_threshold": null,
+  "inr_10_target_status": "UNVERIFIED_OFFLINE_NO_DELIVERY_OR_OPS_COST",
+  "double_booking_count": 0
+}

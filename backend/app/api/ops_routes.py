@@ -6,24 +6,39 @@ import json
 from datetime import date, datetime, timezone
 from pathlib import Path
 from statistics import median
-from typing import Any
+from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from ..config import get_settings
+from ..config import get_gemini_runtime_status, get_settings
 from ..database import get_db_session
 from ..intelligence.orchestrator import ConversationOrchestrator
+from ..intelligence.pattern_kb import (
+    InvalidCandidateStateError,
+    approve_pattern_candidate,
+    build_cue_pattern_spec,
+    normalize_pattern_text,
+    reject_pattern_candidate,
+)
 from ..models.conversation import Conversation, Message
 from ..models.idempotency import TmsIdempotencyRecord
 from ..models.patterns import ApprovedPattern, BrandConfig, PatternCandidate
 from ..models.shipment import Shipment, ShipmentTimelineEvent, utc_now
 from ..safety.auth import require_ops_auth
 from ..safety.crypto import decrypt_secret, encrypt_secret
-from ..safety.pii import get_safe_logger, mask_address_line1, mask_name, mask_phone, scrub_text
+from ..safety.pii import (
+    MEANINGFUL_CUE_TAGS,
+    get_safe_logger,
+    mask_address_line1,
+    mask_name,
+    mask_phone,
+    scrub_text,
+)
 from ..schemas.tms import (
     AddressUpdateRequest,
     NdrEventPayload,
@@ -43,7 +58,6 @@ router = APIRouter(
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_DEFAULT_SANDBOX_URL = "https://d2fx6o52qv8n2b.cloudfront.net"
 _OPS_TMS_TRANSPORT: httpx.AsyncBaseTransport | None = None
 
 
@@ -60,11 +74,30 @@ class OperatorMessageRequest(BaseModel):
 
 
 class CreatePatternRequest(BaseModel):
-    pattern_text: str = Field(min_length=1)
-    language: str = "en"
-    intent: str = Field(min_length=1)
-    slots: dict[str, Any] = Field(default_factory=dict)
-    approved_by: str = "ops_admin"
+    """Strict allowlisted cue-pattern creation schema (rejects raw customer text)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cue_tags: list[str] = Field(min_length=1, max_length=8)
+    language: Literal["en", "hi", "hinglish", "ta"] = "en"
+    intent: Literal["reattempt", "prepaid", "rto"]
+    day_offset: int | None = Field(default=None, ge=0, le=3)
+    slot: Literal["morning", "afternoon", "evening"] | None = None
+    rto_reason: (
+        Literal[
+            "customer_requested_return",
+            "refused_delivery",
+            "not_ordered",
+            "price_or_payment_issue",
+            "other",
+        ]
+        | None
+    ) = None
+    has_negation: bool = False
+    allowed_states: list[Literal["awaiting_reply", "awaiting_slot"]] = Field(
+        default_factory=lambda: ["awaiting_reply"], min_length=1, max_length=2
+    )
+    approved_by: str = Field(default="ops_admin", min_length=1, max_length=128)
 
 
 class BrandConfigRequest(BaseModel):
@@ -77,7 +110,12 @@ class BrandConfigRequest(BaseModel):
 
 def _resolve_tms_client(db: Session, conversation: Conversation) -> TmsClient | None:
     settings = get_settings()
-    base_url = (settings.TMS_BASE_URL or _DEFAULT_SANDBOX_URL).strip()
+    base_url = settings.TMS_BASE_URL.strip()
+    if not base_url:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="TMS_BASE_URL is not configured.",
+        )
     api_key = ""
     if conversation.encrypted_tms_key:
         try:
@@ -153,7 +191,18 @@ def get_ops_metrics(
     resolved_count = len(resolved_convs)
 
     actioned_outcomes = {"reattempt", "address_update", "prepaid"}
-    actioned_count = sum(1 for c in conversations if c.resolved_outcome in actioned_outcomes)
+    scheduled_reattempts_count = sum(
+        1 for c in conversations if c.resolved_outcome == "reattempt"
+    )
+    address_updates_count = sum(
+        1 for c in conversations if c.resolved_outcome == "address_update"
+    )
+    prepaid_conversions_count = sum(
+        1 for c in conversations if c.resolved_outcome == "prepaid"
+    )
+    actioned_count = (
+        scheduled_reattempts_count + address_updates_count + prepaid_conversions_count
+    )
     rto_count = sum(1 for c in conversations if c.resolved_outcome == "rto")
     opted_out_count = sum(1 for s in shipments if s.opted_out)
     human_escalated_count = sum(1 for c in conversations if c.assigned_mode == "human")
@@ -196,12 +245,14 @@ def get_ops_metrics(
         "resolved_count": resolved_count,
         "actioned_count": actioned_count,
         "actioned_pct": actioned_pct,
-        # Backward-compatible aliases representing scheduled/actioned intents (NOT confirmed deliveries).
-        "rescued_count": actioned_count,
-        "rescued_pct": actioned_pct,
-        # Live physical delivery confirmation from TMS is not implemented yet -> explicitly None (unavailable).
+        "scheduled_reattempts_count": scheduled_reattempts_count,
+        "address_updates_count": address_updates_count,
+        "prepaid_conversions_count": prepaid_conversions_count,
+        # Confirmed physical delivery / rescued shipment data requires downstream delivery evidence.
         "confirmed_deliveries_count": None,
         "confirmed_delivery_rate_pct": None,
+        "rescued_count": None,
+        "rescued_pct": None,
         "rto_count": rto_count,
         "opted_out_count": opted_out_count,
         "human_escalated_count": human_escalated_count,
@@ -209,10 +260,12 @@ def get_ops_metrics(
         "median_time_to_resolve_minutes": median_resolve_min,
         "total_llm_calls": total_llm_calls,
         "total_estimated_cost_inr": total_cost_inr,
-        "cost_per_rescued_shipment_inr": cost_per_actioned,
-        "under_inr_10_threshold": (
-            cost_per_actioned < 10.0 if cost_per_actioned is not None else None
-        ),
+        "cost_per_actioned_shipment_inr": cost_per_actioned,
+        "cost_per_confirmed_rescued_shipment_inr": None,
+        "cost_per_rescued_shipment_inr": None,
+        "estimated_ai_cost_note": "Estimated Gemini API token cost per actioned intent only; excludes messaging, compute, and ops desk cost.",
+        "under_inr_10_threshold": None,
+        "inr_10_target_status": "UNVERIFIED_NO_CONFIRMED_DELIVERY_OR_OPS_COST",
         "gate_breakdown": gate_breakdown,
     }
 
@@ -461,6 +514,11 @@ async def send_operator_message(
 
     executed_action = None
     if body.action:
+        if ship.opted_out or conv.resolved_outcome == "opt_out":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot execute recovery action: customer has opted out (STOP).",
+            )
         tms_client = _resolve_tms_client(db, conv)
         if tms_client is None:
             raise HTTPException(
@@ -469,10 +527,14 @@ async def send_operator_message(
             )
         try:
             if body.action == "reattempt":
-                req = ReattemptRequest(
-                    date=date.fromisoformat(str(body.payload["date"])),
-                    slot=body.payload["slot"],
-                    note=str(body.payload.get("note") or "Manual Ops Reattempt"),
+                today_ist = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+                req = ReattemptRequest.model_validate(
+                    {
+                        "date": str(body.payload["date"]),
+                        "slot": body.payload["slot"],
+                        "note": str(body.payload.get("note") or "Manual Ops Reattempt"),
+                    },
+                    context={"today_ist": today_ist},
                 )
                 await tms_client.schedule_reattempt(ship.awb, req)
                 ship.status = "reattempt_scheduled"
@@ -493,12 +555,12 @@ async def send_operator_message(
                 ship.status = "rto_confirmed"
             else:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="Unsupported manual action.",
                 )
-        except (ValueError, KeyError, PincodeNotServiceableError) as exc:
+        except (ValueError, KeyError, ValidationError, PincodeNotServiceableError) as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(exc),
             ) from exc
         except TmsClientError as exc:
@@ -593,7 +655,12 @@ def trigger_outbound_voice_call(
 async def bootstrap_live_sandbox(db: Session = Depends(get_db_session)) -> dict[str, Any]:
     """Connect to live TMS sandbox, create tenant + diverse NDRs, ingest, and start outreach."""
     settings = get_settings()
-    base_url = (settings.TMS_BASE_URL or _DEFAULT_SANDBOX_URL).strip().rstrip("/")
+    base_url = settings.TMS_BASE_URL.strip().rstrip("/")
+    if not base_url:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="TMS_BASE_URL is not configured.",
+        )
 
     async with httpx.AsyncClient(
         base_url=base_url, transport=_OPS_TMS_TRANSPORT, timeout=15.0
@@ -688,6 +755,7 @@ def list_patterns(db: Session = Depends(get_db_session)) -> dict[str, Any]:
             }
             for c in candidates
         ],
+        "available_cue_tags": sorted(MEANINGFUL_CUE_TAGS),
     }
 
 
@@ -696,23 +764,37 @@ def add_approved_pattern(
     body: CreatePatternRequest,
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """Create a human-approved Gate 2 pattern directly."""
-    from ..intelligence.pattern_kb import normalize_pattern_text
+    """Create a human-approved structured Gate 2 cue pattern (never raw customer text)."""
+    try:
+        canonical, spec = build_cue_pattern_spec(
+            cue_tags=body.cue_tags,
+            language=body.language,
+            intent=body.intent,
+            has_negation=body.has_negation,
+            allowed_states=list(body.allowed_states),
+            day_offset=body.day_offset,
+            slot=body.slot,
+            rto_reason=body.rto_reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
 
-    scrubbed = scrub_text(body.pattern_text).strip()
     pat = ApprovedPattern(
-        pattern_text=scrubbed,
-        normalized_pattern=normalize_pattern_text(scrubbed),
-        language=body.language.strip().lower(),
-        intent=body.intent.strip().lower(),
-        slots_json=body.slots,
-        approved_by=body.approved_by,
+        pattern_text=canonical[:512],
+        normalized_pattern=normalize_pattern_text(canonical)[:512],
+        language=body.language,
+        intent=body.intent,
+        slots_json=spec.model_dump(mode="json"),
+        approved_by=body.approved_by.strip(),
         is_active=True,
     )
     db.add(pat)
     db.commit()
     db.refresh(pat)
-    return {"id": pat.id, "status": "approved"}
+    return {"id": pat.id, "status": "approved", "pattern_text": pat.pattern_text}
 
 
 @router.post("/patterns/candidates/{candidate_id}/approve")
@@ -721,13 +803,18 @@ def approve_candidate(
     approved_by: str = Query(default="ops_admin"),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """Approve a pending PatternCandidate and promote it to Gate 2 KB."""
-    from ..intelligence.pattern_kb import approve_pattern_candidate
-
+    """Approve a pending_approval PatternCandidate and promote it to Gate 2 KB."""
     try:
         pat = approve_pattern_candidate(db, candidate_id=candidate_id, approved_by=approved_by)
-    except ValueError as exc:
+    except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except InvalidCandidateStateError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
     return {"status": "approved", "approved_pattern_id": pat.id}
 
 
@@ -737,14 +824,13 @@ def reject_candidate(
     reviewed_by: str = Query(default="ops_admin"),
     db: Session = Depends(get_db_session),
 ) -> dict[str, str]:
-    """Reject a pending PatternCandidate without activating it."""
-    candidate = db.get(PatternCandidate, candidate_id)
-    if candidate is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Candidate not found.")
-    candidate.status = "rejected"
-    candidate.reviewed_by = reviewed_by
-    candidate.reviewed_at = datetime.now(timezone.utc)
-    db.commit()
+    """Reject a pending_approval PatternCandidate without activating it."""
+    try:
+        reject_pattern_candidate(db, candidate_id=candidate_id, reviewed_by=reviewed_by)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except InvalidCandidateStateError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return {"status": "rejected"}
 
 
@@ -792,12 +878,59 @@ def upsert_brand_config(
     }
 
 
+@router.get("/runtime-status")
+def get_runtime_status() -> dict[str, Any]:
+    """Return non-secret configuration readiness flags for Operations Console."""
+    settings = get_settings()
+    gemini_info = get_gemini_runtime_status(settings)
+    db_url = settings.DATABASE_URL.strip().lower()
+    if not db_url or db_url.startswith("sqlite:"):
+        db_dialect = "sqlite"
+    elif db_url.startswith("postgres"):
+        db_dialect = "postgresql"
+    else:
+        db_dialect = "other"
+    return {
+        "app_env": settings.APP_ENV,
+        "ops_auth_configured": bool(
+            settings.OPS_USERNAME.strip() and settings.OPS_PASSWORD.strip()
+        ),
+        "gemini": gemini_info,
+        "gemini_configured": gemini_info["configured"],
+        "gemini_model": gemini_info["model"],
+        "gemini_model_source": gemini_info["source"],
+        "tms_configured": bool(settings.TMS_BASE_URL.strip() and settings.TMS_API_KEY.strip()),
+        "eval_enabled": settings.EVAL_ENABLED,
+        "background_worker_enabled": settings.BACKGROUND_WORKER_ENABLED,
+        "webhook_enabled": settings.TMS_WEBHOOK_ENABLED,
+        "tms_base_url_configured": bool(settings.TMS_BASE_URL.strip()),
+        "database_configured": bool(settings.DATABASE_URL.strip()),
+        "database_dialect": db_dialect,
+    }
+
+
 @router.get("/eval-summary")
 def get_eval_summary() -> dict[str, Any]:
     """Serve non-PII aggregate docs/eval_report.json and docs/dataset_profile.json."""
     eval_path = _REPO_ROOT / "docs" / "eval_report.json"
     profile_path = _REPO_ROOT / "docs" / "dataset_profile.json"
+    try:
+        eval_report = (
+            json.loads(eval_path.read_text(encoding="utf-8"))
+            if eval_path.is_file()
+            else None
+        )
+        dataset_profile = (
+            json.loads(profile_path.read_text(encoding="utf-8"))
+            if profile_path.is_file()
+            else None
+        )
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Evaluation summary JSON is malformed or unreadable.",
+        ) from exc
     return {
-        "eval_report": json.loads(eval_path.read_text(encoding="utf-8")) if eval_path.is_file() else None,
-        "dataset_profile": json.loads(profile_path.read_text(encoding="utf-8")) if profile_path.is_file() else None,
+        "eval_report": eval_report,
+        "dataset_profile": dataset_profile,
     }

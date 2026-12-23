@@ -76,6 +76,14 @@ customer_data/
 *.jsonl
 *.zip
 
+# Local forensic/audit reports and private diagnostic logs
+audit/
+*recovery_snapshot*
+*dellivery_pack*
+*.bak
+*.orig
+*.tmp
+
 # OS / Editor artifacts
 .DS_Store
 Thumbs.db

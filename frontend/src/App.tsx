@@ -24,15 +24,55 @@ import {
   setOpsCredentials,
 } from "./api";
 import type {
-  ApprovedPatternItem,
   BrandPolicy,
   ConversationDetail,
   ConversationSummary,
   EvalSummaryResponse,
   OpsMetrics,
-  PatternCandidateItem,
+  PatternListResponse,
+  RuntimeStatusResponse,
   VoiceCallResult,
 } from "./types";
+
+type AuthState =
+  | "checking"
+  | "missing_config"
+  | "signed_out"
+  | "invalid_login"
+  | "server_error"
+  | "authenticated";
+
+function getIstDatePlusDays(days: number): string {
+  const now = new Date();
+  const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
+  ist.setUTCDate(ist.getUTCDate() + days);
+  return ist.toISOString().slice(0, 10);
+}
+
+const DEFAULT_CUE_TAGS = [
+  "ask_address_change",
+  "ask_cancel_or_return",
+  "ask_dispatch",
+  "ask_hold",
+  "ask_later_try",
+  "ask_online_payment",
+  "ask_reschedule",
+  "call_me_later",
+  "cash_not_ready",
+  "day_day_after",
+  "day_today",
+  "day_tomorrow",
+  "day_weekend",
+  "family_member_ref",
+  "out_of_home",
+  "time_afternoon",
+  "time_after_sunset",
+  "time_after_work",
+  "time_evening",
+  "time_morning",
+  "unavailable_now",
+  "will_be_available",
+];
 
 type ActiveTab = "ops" | "patterns" | "brands" | "eval";
 
@@ -130,17 +170,35 @@ export default function App() {
   const [customerInput, setCustomerInput] = useState("");
   const [opsInput, setOpsInput] = useState("");
   const [opsAction, setOpsAction] = useState("");
+  const [opsReattemptDate, setOpsReattemptDate] = useState(() => getIstDatePlusDays(1));
+  const [opsReattemptSlot, setOpsReattemptSlot] = useState<"morning" | "afternoon" | "evening">(
+    "morning"
+  );
+  const [opsAddrLine1, setOpsAddrLine1] = useState("");
+  const [opsAddrLandmark, setOpsAddrLandmark] = useState("");
+  const [opsAddrCity, setOpsAddrCity] = useState("");
+  const [opsAddrPincode, setOpsAddrPincode] = useState("");
+  const [opsConfirmPending, setOpsConfirmPending] = useState(false);
   const [voicePreview, setVoicePreview] = useState<VoiceCallResult | null>(null);
   const [autoBootstrapping, setAutoBootstrapping] = useState(false);
   const autoBootstrappedRef = useRef(false);
 
-  const [patterns, setPatterns] = useState<{
-    approved: ApprovedPatternItem[];
-    candidates: PatternCandidateItem[];
-  }>({ approved: [], candidates: [] });
-  const [newPatternText, setNewPatternText] = useState("");
+  const [patterns, setPatterns] = useState<PatternListResponse>({
+    approved: [],
+    candidates: [],
+    available_cue_tags: DEFAULT_CUE_TAGS,
+  });
+  const [primaryCue, setPrimaryCue] = useState("ask_dispatch");
+  const [secondaryCue, setSecondaryCue] = useState("time_after_sunset");
   const [newPatternLang, setNewPatternLang] = useState("en");
-  const [newPatternIntent, setNewPatternIntent] = useState("reattempt");
+  const [newPatternIntent, setNewPatternIntent] = useState<"reattempt" | "prepaid" | "rto">(
+    "reattempt"
+  );
+  const [newPatternDayOffset, setNewPatternDayOffset] = useState<number>(1);
+  const [newPatternSlot, setNewPatternSlot] = useState<"morning" | "afternoon" | "evening">(
+    "evening"
+  );
+  const [newPatternRtoReason, setNewPatternRtoReason] = useState("customer_requested_return");
 
   const [brands, setBrands] = useState<BrandPolicy[]>([]);
   const [brandName, setBrandName] = useState("UrbanCraft");
@@ -149,64 +207,120 @@ export default function App() {
   const [brandLangs, setBrandLangs] = useState("en,hi,hinglish,ta");
 
   const [evalSummary, setEvalSummary] = useState<EvalSummaryResponse | null>(null);
+  const [evalError, setEvalError] = useState<string | null>(null);
+  const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [authRequired, setAuthRequired] = useState(false);
+  const [authState, setAuthState] = useState<AuthState>("checking");
+  const [authDetail, setAuthDetail] = useState<string | null>(null);
   const [opsSignedIn, setOpsSignedIn] = useState(() => hasOpsCredentials());
   const [loginUser, setLoginUser] = useState("");
   const [loginPass, setLoginPass] = useState("");
 
-  const loadOpsData = useCallback(async () => {
-    try {
-      const [m, list] = await Promise.all([
-        api.getMetrics(),
-        api.listConversations({
-          search,
-          status: statusFilter,
-          reason_code: reasonFilter,
-          language: langFilter,
-          assigned_mode: modeFilter,
-        }),
-      ]);
-
-      const noFiltersActive =
-        !search && !statusFilter && !reasonFilter && !langFilter && !modeFilter;
-      if (list.length === 0 && noFiltersActive && !autoBootstrappedRef.current) {
-        autoBootstrappedRef.current = true;
-        setAutoBootstrapping(true);
-        try {
-          const boot = await api.bootstrapSandbox();
-          const [mAfter, listAfter] = await Promise.all([
-            api.getMetrics(),
-            api.listConversations({}),
-          ]);
-          setMetrics(mAfter);
-          setConversations(listAfter);
-          setSelectedId(listAfter.length > 0 ? listAfter[0].id : null);
-          setBanner(
-            `Connected to Live TMS Sandbox & ingested ${boot.fetched_ndrs} active NDRs (Tenant ${boot.tenant_key_masked}).`
+  const loadOpsData = useCallback(
+    async (fromLoginSubmit = false) => {
+      try {
+        const authStatus = await api.getOpsAuthStatus();
+        if (!authStatus.ops_auth_configured) {
+          clearOpsCredentials();
+          setOpsSignedIn(false);
+          setAuthState("missing_config");
+          setAuthDetail(
+            "OPS_USERNAME and OPS_PASSWORD are not set in the server environment (.env or Render)."
           );
           return;
-        } finally {
-          setAutoBootstrapping(false);
         }
-      }
+        if (!hasOpsCredentials()) {
+          setOpsSignedIn(false);
+          setAuthState("signed_out");
+          setAuthDetail(null);
+          return;
+        }
 
-      setAuthRequired(false);
-      setMetrics(m);
-      setConversations(list);
-      setSelectedId((prev) => {
-        if (prev && list.some((c) => c.id === prev)) return prev;
-        return list.length > 0 ? list[0].id : null;
-      });
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 401 || err.status === 503)) {
-        setAuthRequired(true);
+        const [m, list, rt] = await Promise.all([
+          api.getMetrics(),
+          api.listConversations({
+            search,
+            status: statusFilter,
+            reason_code: reasonFilter,
+            language: langFilter,
+            assigned_mode: modeFilter,
+          }),
+          api.getRuntimeStatus(),
+        ]);
+
+        setAuthState("authenticated");
+        setAuthDetail(null);
+        setOpsSignedIn(true);
+        setRuntimeStatus(rt);
+
+        const noFiltersActive =
+          !search && !statusFilter && !reasonFilter && !langFilter && !modeFilter;
+        if (list.length === 0 && noFiltersActive && !autoBootstrappedRef.current) {
+          autoBootstrappedRef.current = true;
+          if (!rt.tms_base_url_configured) {
+            setBanner(
+              "Connected to database cleanly (0 conversations). Configure TMS_BASE_URL to bootstrap sandbox NDRs."
+            );
+          } else {
+            setAutoBootstrapping(true);
+            try {
+              const boot = await api.bootstrapSandbox();
+              const [mAfter, listAfter] = await Promise.all([
+                api.getMetrics(),
+                api.listConversations({}),
+              ]);
+              setMetrics(mAfter);
+              setConversations(listAfter);
+              setSelectedId(listAfter.length > 0 ? listAfter[0].id : null);
+              setBanner(
+                `Connected to Live TMS Sandbox & ingested ${boot.fetched_ndrs} active NDRs (Tenant ${boot.tenant_key_masked}).`
+              );
+              return;
+            } catch (bootErr) {
+              setErrorMsg(
+                bootErr instanceof Error
+                  ? `Sandbox bootstrap skipped: ${bootErr.message}`
+                  : "Sandbox bootstrap skipped."
+              );
+            } finally {
+              setAutoBootstrapping(false);
+            }
+          }
+        }
+
+        setMetrics(m);
+        setConversations(list);
+        setSelectedId((prev) => {
+          if (prev && list.some((c) => c.id === prev)) return prev;
+          return list.length > 0 ? list[0].id : null;
+        });
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          clearOpsCredentials();
+          setOpsSignedIn(false);
+          setAuthState(fromLoginSubmit ? "invalid_login" : "signed_out");
+          setAuthDetail(
+            fromLoginSubmit
+              ? "Invalid operations username or password."
+              : "Please sign in with valid operations credentials."
+          );
+          return;
+        }
+        if (err instanceof ApiError && err.status === 503) {
+          clearOpsCredentials();
+          setOpsSignedIn(false);
+          setAuthState("missing_config");
+          setAuthDetail(err.message);
+          return;
+        }
+        setAuthState("server_error");
+        setAuthDetail(err instanceof Error ? err.message : "Failed to load console data.");
       }
-      setErrorMsg(err instanceof Error ? err.message : "Failed to load console data.");
-    }
-  }, [search, statusFilter, reasonFilter, langFilter, modeFilter]);
+    },
+    [search, statusFilter, reasonFilter, langFilter, modeFilter]
+  );
 
   const loadDetail = useCallback(async (id: string | null) => {
     if (!id) {
@@ -222,23 +336,40 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void loadOpsData();
+    void loadOpsData(false);
   }, [loadOpsData]);
 
   useEffect(() => {
+    if (authState !== "authenticated") {
+      setDetail(null);
+      return;
+    }
     void loadDetail(selectedId);
     setVoicePreview(null);
-  }, [selectedId, loadDetail]);
+    setOpsAction("");
+    setOpsConfirmPending(false);
+  }, [selectedId, authState, loadDetail]);
 
   useEffect(() => {
+    if (authState !== "authenticated") return;
     if (tab === "patterns") {
       void api.listPatterns().then(setPatterns).catch((e) => setErrorMsg(String(e)));
     } else if (tab === "brands") {
       void api.listBrands().then(setBrands).catch((e) => setErrorMsg(String(e)));
     } else if (tab === "eval") {
-      void api.getEvalSummary().then(setEvalSummary).catch((e) => setErrorMsg(String(e)));
+      setEvalError(null);
+      void api
+        .getEvalSummary()
+        .then((res) => {
+          setEvalSummary(res);
+          setEvalError(null);
+        })
+        .catch((e) => {
+          setEvalSummary(null);
+          setEvalError(e instanceof Error ? e.message : "Failed to fetch evaluation summary.");
+        });
     }
-  }, [tab]);
+  }, [tab, authState]);
 
   const handleBootstrap = async () => {
     setBusy(true);
@@ -305,20 +436,77 @@ export default function App() {
     }
   };
 
-  const handleSendOpsMessage = async () => {
-    if (!detail || !opsInput.trim()) return;
+  const validateManualActionInputs = (): string | null => {
+    if (opsAction === "reattempt") {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(opsReattemptDate)) {
+        return "Reattempt date must be YYYY-MM-DD (IST).";
+      }
+    } else if (opsAction === "address_update") {
+      if (
+        !opsAddrLine1.trim() ||
+        !opsAddrLandmark.trim() ||
+        !opsAddrCity.trim() ||
+        !/^\d{6}$/.test(opsAddrPincode.trim())
+      ) {
+        return "Address update requires line1, landmark, city, and a valid 6-digit pincode.";
+      }
+    }
+    return null;
+  };
+
+  const handleSendOpsMessage = async (confirmed = false) => {
+    if (!detail || busy) return;
+    if (opsAction && detail.shipment.opted_out) {
+      setErrorMsg("Customer opted out (STOP). Manual recovery TMS writes are blocked.");
+      return;
+    }
+    if (!opsInput.trim() && !opsAction) return;
+
+    if (opsAction) {
+      const validationErr = validateManualActionInputs();
+      if (validationErr) {
+        setErrorMsg(validationErr);
+        return;
+      }
+      if (!confirmed) {
+        setErrorMsg(null);
+        setOpsConfirmPending(true);
+        return;
+      }
+    }
+
+    const messageText = opsInput.trim() || `Operator executed manual ${opsAction}`;
     setBusy(true);
     setErrorMsg(null);
     try {
-      const payload =
-        opsAction === "prepaid"
-          ? { mode: "prepaid" }
-          : opsAction === "rto"
-          ? { reason: "ops_confirmed_rto" }
-          : {};
-      await api.sendOperatorMessage(detail.conversation.id, opsInput.trim(), opsAction, payload);
+      let payload: Record<string, unknown> = {};
+      if (opsAction === "reattempt") {
+        payload = {
+          date: opsReattemptDate,
+          slot: opsReattemptSlot,
+          note: messageText,
+        };
+      } else if (opsAction === "address_update") {
+        payload = {
+          line1: opsAddrLine1.trim(),
+          landmark: opsAddrLandmark.trim(),
+          city: opsAddrCity.trim(),
+          pincode: opsAddrPincode.trim(),
+        };
+      } else if (opsAction === "prepaid") {
+        payload = { mode: "prepaid" };
+      } else if (opsAction === "rto") {
+        payload = { reason: "ops_confirmed_rto" };
+      }
+
+      await api.sendOperatorMessage(detail.conversation.id, messageText, opsAction, payload);
       setOpsInput("");
       setOpsAction("");
+      setOpsConfirmPending(false);
+      setOpsAddrLine1("");
+      setOpsAddrLandmark("");
+      setOpsAddrCity("");
+      setOpsAddrPincode("");
       await Promise.all([loadOpsData(), loadDetail(detail.conversation.id)]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Operator message failed.");
@@ -349,16 +537,19 @@ export default function App() {
   };
 
   const handleAddPattern = async () => {
-    if (!newPatternText.trim()) return;
+    const cueTags = Array.from(new Set([primaryCue, secondaryCue].filter(Boolean)));
+    if (cueTags.length === 0) return;
     setBusy(true);
     try {
       await api.createPattern({
-        pattern_text: newPatternText.trim(),
+        cue_tags: cueTags,
         language: newPatternLang,
         intent: newPatternIntent,
-        slots: {},
+        ...(newPatternIntent === "reattempt"
+          ? { day_offset: newPatternDayOffset, slot: newPatternSlot }
+          : {}),
+        ...(newPatternIntent === "rto" ? { rto_reason: newPatternRtoReason } : {}),
       });
-      setNewPatternText("");
       setPatterns(await api.listPatterns());
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Pattern add failed.");
@@ -394,7 +585,9 @@ export default function App() {
   return (
     <div
       className={`min-h-screen bg-slate-50 text-slate-900 ${
-        tab === "ops" ? "lg:flex lg:h-screen lg:flex-col lg:overflow-hidden" : ""
+        tab === "ops" && authState === "authenticated"
+          ? "lg:flex lg:h-screen lg:flex-col lg:overflow-hidden"
+          : ""
       }`}
     >
       {/* Top Navigation Header */}
@@ -415,38 +608,67 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2">
-            <nav className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
-              {(
-                [
-                  ["ops", "Live Ops & Rescue", MessageSquare],
-                  ["patterns", "Adaptive Pattern KB", BookOpenCheck],
-                  ["brands", "Brand Policies", SlidersHorizontal],
-                  ["eval", "300-Conv Eval & Architecture", BarChart3],
-                ] as const
-              ).map(([key, label, Icon]) => (
-                <button
-                  key={key}
-                  onClick={() => setTab(key)}
-                  className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                    tab === key
-                      ? "bg-white text-slate-900 shadow-sm"
-                      : "text-slate-600 hover:text-slate-900"
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {label}
-                </button>
-              ))}
-            </nav>
-            {opsSignedIn && (
+            {authState === "authenticated" && (
+              <>
+                {runtimeStatus && (
+                  <span
+                    title={`Model source: ${runtimeStatus.gemini_model_source}`}
+                    className="hidden rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600 xl:inline-flex"
+                  >
+                    Gemini: {runtimeStatus.gemini_configured ? runtimeStatus.gemini_model : "Unconfigured"} · DB:{" "}
+                    {runtimeStatus.database_dialect}
+                  </span>
+                )}
+                <nav className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                  {(
+                    [
+                      ["ops", "Live Ops & Rescue", MessageSquare],
+                      ["patterns", "Adaptive Pattern KB", BookOpenCheck],
+                      ["brands", "Brand Policies", SlidersHorizontal],
+                      ["eval", "300-Conv Eval & Architecture", BarChart3],
+                    ] as const
+                  ).map(([key, label, Icon]) => (
+                    <button
+                      key={key}
+                      onClick={() => setTab(key)}
+                      className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                        tab === key
+                          ? "bg-white text-slate-900 shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {label}
+                    </button>
+                  ))}
+                </nav>
+              </>
+            )}
+            {opsSignedIn && authState === "authenticated" && (
               <button
                 onClick={() => {
                   clearOpsCredentials();
                   setOpsSignedIn(false);
-                  setAuthRequired(true);
+                  setAuthState("signed_out");
+                  setAuthDetail(null);
                   setMetrics(null);
                   setConversations([]);
+                  setSelectedId(null);
                   setDetail(null);
+                  setPatterns({
+                    approved: [],
+                    candidates: [],
+                    available_cue_tags: DEFAULT_CUE_TAGS,
+                  });
+                  setBrands([]);
+                  setEvalSummary(null);
+                  setEvalError(null);
+                  setRuntimeStatus(null);
+                  setBanner(null);
+                  setErrorMsg(null);
+                  setOpsAction("");
+                  setOpsConfirmPending(false);
+                  void loadOpsData(false);
                 }}
                 className="rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
               >
@@ -459,47 +681,126 @@ export default function App() {
 
       <main
         className={`mx-auto w-full max-w-[1440px] px-4 py-3 ${
-          tab === "ops" ? "lg:flex lg:min-h-0 lg:flex-1 lg:flex-col" : ""
+          tab === "ops" && authState === "authenticated"
+            ? "lg:flex lg:min-h-0 lg:flex-1 lg:flex-col"
+            : ""
         }`}
       >
-        {authRequired && (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!loginUser.trim() || !loginPass) return;
-              setOpsCredentials(loginUser.trim(), loginPass);
-              setOpsSignedIn(true);
-              setLoginPass("");
-              setErrorMsg(null);
-              await loadOpsData();
-            }}
-            className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3"
-          >
-            <span className="text-xs font-semibold text-slate-800">
-              Operations Console Sign-In (HTTP Basic):
-            </span>
-            <input
-              type="text"
-              placeholder="OPS_USERNAME"
-              value={loginUser}
-              onChange={(e) => setLoginUser(e.target.value)}
-              className="rounded-md border border-slate-300 px-2.5 py-1 text-xs"
-            />
-            <input
-              type="password"
-              placeholder="OPS_PASSWORD"
-              value={loginPass}
-              onChange={(e) => setLoginPass(e.target.value)}
-              className="rounded-md border border-slate-300 px-2.5 py-1 text-xs"
-            />
-            <button
-              type="submit"
-              className="rounded-md bg-slate-900 px-3 py-1 text-xs font-medium text-white hover:bg-slate-800"
-            >
-              Sign In
-            </button>
-          </form>
-        )}
+        {authState !== "authenticated" ? (
+          <div className="mx-auto mt-10 max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+            {authState === "checking" && (
+              <div className="text-xs text-slate-600">
+                Checking operations console authentication status...
+              </div>
+            )}
+
+            {authState === "missing_config" && (
+              <div className="space-y-3">
+                <h2 className="text-base font-semibold text-slate-900">
+                  Operations Authentication Not Configured
+                </h2>
+                <p className="text-xs leading-relaxed text-slate-600">
+                  {authDetail ||
+                    "Server-side OPS_USERNAME and OPS_PASSWORD environment variables are not set."}
+                </p>
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  <div className="font-semibold">Local / Render Setup</div>
+                  <p className="mt-1">
+                    Run <code className="font-mono">python scripts/init_local_env.py</code> locally
+                    (or configure <code className="font-mono">OPS_USERNAME</code> and{" "}
+                    <code className="font-mono">OPS_PASSWORD</code> in Render environment settings),
+                    then restart the backend and click Retry.
+                  </p>
+                </div>
+                <button
+                  onClick={() => void loadOpsData(false)}
+                  className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  Retry Status Check
+                </button>
+              </div>
+            )}
+
+            {(authState === "signed_out" || authState === "invalid_login") && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!loginUser.trim() || !loginPass) return;
+                  setOpsCredentials(loginUser.trim(), loginPass);
+                  setOpsSignedIn(true);
+                  setLoginPass("");
+                  setErrorMsg(null);
+                  await loadOpsData(true);
+                }}
+                className="space-y-3.5"
+              >
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Global-Admin Operations Sign-In
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Sign in with HTTP Basic credentials configured for this ResQFlow AI server.
+                  </p>
+                </div>
+                {authState === "invalid_login" && authDetail && (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                    {authDetail}
+                  </div>
+                )}
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Operations Username
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="OPS_USERNAME"
+                      value={loginUser}
+                      onChange={(e) => setLoginUser(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-slate-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Operations Password
+                    </label>
+                    <input
+                      type="password"
+                      placeholder="OPS_PASSWORD"
+                      value={loginPass}
+                      onChange={(e) => setLoginPass(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-slate-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  className="w-full rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  Sign In to Operations Console
+                </button>
+              </form>
+            )}
+
+            {authState === "server_error" && (
+              <div className="space-y-3">
+                <h2 className="text-base font-semibold text-rose-800">
+                  Operations Server Connection Error
+                </h2>
+                <p className="text-xs text-slate-600">
+                  {authDetail || "Unable to verify operations status with the backend."}
+                </p>
+                <button
+                  onClick={() => void loadOpsData(false)}
+                  className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  Retry Connection
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
         {banner && (
           <div className="mb-2.5 flex shrink-0 items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800">
             <span>{banner}</span>
@@ -549,7 +850,7 @@ export default function App() {
                     : "N/A"}
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  {metrics?.actioned_count ?? 0} scheduled/actioned · Delivery:{" "}
+                  {metrics?.actioned_count ?? 0} actioned (R:{metrics?.scheduled_reattempts_count ?? 0} · A:{metrics?.address_updates_count ?? 0} · P:{metrics?.prepaid_conversions_count ?? 0}) · Confirmed Deliveries:{" "}
                   {metrics?.confirmed_deliveries_count ?? "N/A"}
                 </div>
               </div>
@@ -582,22 +883,24 @@ export default function App() {
 
               <div className="rounded-xl border border-slate-200 bg-white p-2.5">
                 <div className="flex items-center justify-between text-[11px] text-slate-500">
-                  <span>Cost / Actioned</span>
-                  <IndianRupee className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Cost / Actioned (Est. AI)</span>
+                  <IndianRupee className="h-3.5 w-3.5 text-slate-500" />
                 </div>
                 <div className="mt-0.5 flex items-center gap-2">
                   <span className="text-lg font-bold text-slate-900">
-                    {metrics?.cost_per_rescued_shipment_inr !== null &&
-                    metrics?.cost_per_rescued_shipment_inr !== undefined
-                      ? `₹${metrics.cost_per_rescued_shipment_inr}`
+                    {metrics?.cost_per_actioned_shipment_inr !== null &&
+                    metrics?.cost_per_actioned_shipment_inr !== undefined
+                      ? `₹${metrics.cost_per_actioned_shipment_inr}`
                       : "N/A"}
                   </span>
-                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
-                    &lt; ₹10 Target
+                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700 ring-1 ring-slate-200">
+                    {metrics?.under_inr_10_threshold === true
+                      ? "< ₹10 Rescue Target"
+                      : "₹10 Rescue Benchmark: N/A"}
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  LLM calls: {metrics?.total_llm_calls ?? 0}
+                  LLM calls: {metrics?.total_llm_calls ?? 0} · Confirmed Cost/Rescue: N/A
                 </div>
               </div>
             </section>
@@ -826,33 +1129,161 @@ export default function App() {
 
                     {/* Human Operator Reply Bar */}
                     {detail.conversation.assigned_mode === "human" && (
-                      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-indigo-200 bg-indigo-50 px-3 py-1.5">
-                        <select
-                          aria-label="Manual TMS Action"
-                          value={opsAction}
-                          onChange={(e) => setOpsAction(e.target.value)}
-                          className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px]"
-                        >
-                          <option value="">Reply Only</option>
-                          <option value="prepaid">Switch Prepaid</option>
-                          <option value="rto">Confirm RTO</option>
-                        </select>
-                        <input
-                          value={opsInput}
-                          onChange={(e) => setOpsInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") void handleSendOpsMessage();
-                          }}
-                          placeholder="Type human operator reply..."
-                          className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs focus:outline-none"
-                        />
-                        <button
-                          onClick={handleSendOpsMessage}
-                          disabled={busy}
-                          className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
-                        >
-                          Send Ops
-                        </button>
+                      <div className="shrink-0 space-y-1.5 border-t border-indigo-200 bg-indigo-50 px-3 py-2">
+                        {detail.shipment.opted_out && (
+                          <div className="rounded border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-800">
+                            Customer opted out (STOP) — recovery TMS writes blocked (HTTP 409).
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <select
+                            aria-label="Manual TMS Action"
+                            value={opsAction}
+                            disabled={busy || detail.shipment.opted_out}
+                            onChange={(e) => {
+                              setOpsAction(e.target.value);
+                              setOpsConfirmPending(false);
+                            }}
+                            className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] disabled:opacity-50"
+                          >
+                            <option value="">Reply Only</option>
+                            <option value="reattempt">Schedule Reattempt</option>
+                            <option value="address_update">Update Address</option>
+                            <option value="prepaid">Switch Prepaid</option>
+                            <option value="rto">Confirm RTO</option>
+                          </select>
+                          <input
+                            value={opsInput}
+                            onChange={(e) => setOpsInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && !opsAction) void handleSendOpsMessage(false);
+                            }}
+                            placeholder="Type human operator reply..."
+                            className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs focus:outline-none"
+                          />
+                          {!opsAction ? (
+                            <button
+                              onClick={() => void handleSendOpsMessage(false)}
+                              disabled={busy || !opsInput.trim()}
+                              className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                            >
+                              Send Ops
+                            </button>
+                          ) : !opsConfirmPending ? (
+                            <button
+                              onClick={() => void handleSendOpsMessage(false)}
+                              disabled={busy || detail.shipment.opted_out}
+                              className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                            >
+                              Review Action
+                            </button>
+                          ) : null}
+                        </div>
+
+                        {opsAction === "reattempt" && (
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <input
+                              type="date"
+                              aria-label="Reattempt Date (IST)"
+                              value={opsReattemptDate}
+                              onChange={(e) => {
+                                setOpsReattemptDate(e.target.value);
+                                setOpsConfirmPending(false);
+                              }}
+                              className="rounded border border-indigo-200 bg-white px-2 py-1 text-[11px]"
+                            />
+                            <select
+                              aria-label="Reattempt Slot"
+                              value={opsReattemptSlot}
+                              onChange={(e) => {
+                                setOpsReattemptSlot(
+                                  e.target.value as "morning" | "afternoon" | "evening"
+                                );
+                                setOpsConfirmPending(false);
+                              }}
+                              className="rounded border border-indigo-200 bg-white px-2 py-1 text-[11px]"
+                            >
+                              <option value="morning">morning</option>
+                              <option value="afternoon">afternoon</option>
+                              <option value="evening">evening</option>
+                            </select>
+                          </div>
+                        )}
+
+                        {opsAction === "address_update" && (
+                          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                            <input
+                              type="text"
+                              placeholder="Address Line 1"
+                              value={opsAddrLine1}
+                              onChange={(e) => {
+                                setOpsAddrLine1(e.target.value);
+                                setOpsConfirmPending(false);
+                              }}
+                              className="rounded border border-indigo-200 bg-white px-2 py-1 text-[11px]"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Landmark"
+                              value={opsAddrLandmark}
+                              onChange={(e) => {
+                                setOpsAddrLandmark(e.target.value);
+                                setOpsConfirmPending(false);
+                              }}
+                              className="rounded border border-indigo-200 bg-white px-2 py-1 text-[11px]"
+                            />
+                            <input
+                              type="text"
+                              placeholder="City"
+                              value={opsAddrCity}
+                              onChange={(e) => {
+                                setOpsAddrCity(e.target.value);
+                                setOpsConfirmPending(false);
+                              }}
+                              className="rounded border border-indigo-200 bg-white px-2 py-1 text-[11px]"
+                            />
+                            <input
+                              type="text"
+                              placeholder="6-digit Pincode"
+                              value={opsAddrPincode}
+                              onChange={(e) => {
+                                setOpsAddrPincode(e.target.value);
+                                setOpsConfirmPending(false);
+                              }}
+                              className="rounded border border-indigo-200 bg-white px-2 py-1 text-[11px]"
+                            />
+                          </div>
+                        )}
+
+                        {opsConfirmPending && opsAction && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
+                            <span>
+                              Confirm TMS write: <strong>{opsAction}</strong>
+                              {opsAction === "reattempt"
+                                ? ` (${opsReattemptDate} · ${opsReattemptSlot})`
+                                : opsAction === "address_update"
+                                ? ` (${opsAddrCity.trim()} ${opsAddrPincode.trim()})`
+                                : ""}{" "}
+                              for {detail.shipment.awb}?
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                onClick={() => setOpsConfirmPending(false)}
+                                disabled={busy}
+                                className="rounded border border-slate-300 bg-white px-2.5 py-0.5 font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                onClick={() => void handleSendOpsMessage(true)}
+                                disabled={busy}
+                                className="rounded bg-emerald-700 px-2.5 py-0.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                              >
+                                Confirm &amp; Execute
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -998,8 +1429,9 @@ export default function App() {
                 Pending Pattern Candidates (Human-in-the-Loop Gate 2)
               </h2>
               <p className="mt-1 text-xs text-slate-500">
-                PII-scrubbed phrases extracted by Gate 3 (Gemini). Approved patterns resolve future
-                queries deterministically at ₹0 cost.
+                Privacy-safe cue signatures extracted from unresolved turns (never raw customer
+                text). Approved patterns resolve future matching cue sets deterministically at ₹0
+                LLM cost.
               </p>
               <div className="mt-4 space-y-2.5">
                 {patterns.candidates.length === 0 && (
@@ -1020,7 +1452,14 @@ export default function App() {
                       <div className="flex items-center gap-1.5">
                         <button
                           onClick={() =>
-                            void api.approveCandidate(c.id).then(() => api.listPatterns().then(setPatterns))
+                            void api
+                              .approveCandidate(c.id)
+                              .then(() => api.listPatterns().then(setPatterns))
+                              .catch((err) =>
+                                setErrorMsg(
+                                  err instanceof Error ? err.message : "Approve failed."
+                                )
+                              )
                           }
                           className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-700"
                         >
@@ -1028,7 +1467,12 @@ export default function App() {
                         </button>
                         <button
                           onClick={() =>
-                            void api.rejectCandidate(c.id).then(() => api.listPatterns().then(setPatterns))
+                            void api
+                              .rejectCandidate(c.id)
+                              .then(() => api.listPatterns().then(setPatterns))
+                              .catch((err) =>
+                                setErrorMsg(err instanceof Error ? err.message : "Reject failed.")
+                              )
                           }
                           className="rounded border border-slate-200 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-50"
                         >
@@ -1045,18 +1489,41 @@ export default function App() {
               <h2 className="text-sm font-semibold text-slate-900">
                 Approved Reusable Knowledge Base
               </h2>
+              <p className="mt-1 text-xs text-slate-500">
+                Structured allowlisted cues and relative IST slots only (raw customer text is
+                disallowed).
+              </p>
               <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-12">
-                <input
-                  value={newPatternText}
-                  onChange={(e) => setNewPatternText(e.target.value)}
-                  placeholder="Add approved phrase..."
-                  className="w-full min-w-0 rounded-lg border border-slate-200 px-3 py-1.5 text-xs sm:col-span-12"
-                />
+                <select
+                  aria-label="Primary Cue Tag"
+                  value={primaryCue}
+                  onChange={(e) => setPrimaryCue(e.target.value)}
+                  className="w-full min-w-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs sm:col-span-6"
+                >
+                  {(patterns.available_cue_tags || DEFAULT_CUE_TAGS).map((tag) => (
+                    <option key={tag} value={tag}>
+                      Cue 1: {tag}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Secondary Cue Tag"
+                  value={secondaryCue}
+                  onChange={(e) => setSecondaryCue(e.target.value)}
+                  className="w-full min-w-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs sm:col-span-6"
+                >
+                  <option value="">Cue 2: (none)</option>
+                  {(patterns.available_cue_tags || DEFAULT_CUE_TAGS).map((tag) => (
+                    <option key={tag} value={tag}>
+                      Cue 2: {tag}
+                    </option>
+                  ))}
+                </select>
                 <select
                   aria-label="Pattern Language"
                   value={newPatternLang}
                   onChange={(e) => setNewPatternLang(e.target.value)}
-                  className="w-full min-w-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs sm:col-span-4"
+                  className="w-full min-w-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs sm:col-span-3"
                 >
                   <option value="en">EN</option>
                   <option value="hi">HI</option>
@@ -1066,18 +1533,61 @@ export default function App() {
                 <select
                   aria-label="Pattern Intent"
                   value={newPatternIntent}
-                  onChange={(e) => setNewPatternIntent(e.target.value)}
-                  className="w-full min-w-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs sm:col-span-4"
+                  onChange={(e) =>
+                    setNewPatternIntent(e.target.value as "reattempt" | "prepaid" | "rto")
+                  }
+                  className="w-full min-w-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs sm:col-span-3"
                 >
                   <option value="reattempt">reattempt</option>
                   <option value="prepaid">prepaid</option>
                   <option value="rto">rto</option>
                 </select>
+                {newPatternIntent === "reattempt" && (
+                  <>
+                    <select
+                      aria-label="Relative Day Offset"
+                      value={newPatternDayOffset}
+                      onChange={(e) => setNewPatternDayOffset(Number(e.target.value))}
+                      className="w-full min-w-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs sm:col-span-3"
+                    >
+                      <option value={0}>Today (+0d)</option>
+                      <option value={1}>Tomorrow (+1d)</option>
+                      <option value={2}>Day after (+2d)</option>
+                      <option value={3}>+3 days</option>
+                    </select>
+                    <select
+                      aria-label="Delivery Slot"
+                      value={newPatternSlot}
+                      onChange={(e) =>
+                        setNewPatternSlot(e.target.value as "morning" | "afternoon" | "evening")
+                      }
+                      className="w-full min-w-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs sm:col-span-3"
+                    >
+                      <option value="morning">morning</option>
+                      <option value="afternoon">afternoon</option>
+                      <option value="evening">evening</option>
+                    </select>
+                  </>
+                )}
+                {newPatternIntent === "rto" && (
+                  <select
+                    aria-label="RTO Reason"
+                    value={newPatternRtoReason}
+                    onChange={(e) => setNewPatternRtoReason(e.target.value)}
+                    className="w-full min-w-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs sm:col-span-6"
+                  >
+                    <option value="customer_requested_return">customer_requested_return</option>
+                    <option value="refused_delivery">refused_delivery</option>
+                    <option value="not_ordered">not_ordered</option>
+                    <option value="price_or_payment_issue">price_or_payment_issue</option>
+                    <option value="other">other</option>
+                  </select>
+                )}
                 <button
                   onClick={handleAddPattern}
-                  className="w-full rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 sm:col-span-4"
+                  className="w-full rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 sm:col-span-12"
                 >
-                  Add Pattern
+                  Add Structured Pattern
                 </button>
               </div>
               <div className="mt-4 space-y-2">
@@ -1183,37 +1693,72 @@ export default function App() {
         {/* TAB 4: 300-CONV EVAL & ARCHITECTURE */}
         {tab === "eval" && (
           <div className="space-y-4">
-            {!evalSummary?.eval_report ? (
+            {evalError ? (
+              <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 p-5 text-xs text-rose-800">
+                <div>
+                  <div className="font-semibold">Failed to load evaluation summary</div>
+                  <div className="mt-1">{evalError}</div>
+                </div>
+                <button
+                  onClick={() => {
+                    setEvalError(null);
+                    void api
+                      .getEvalSummary()
+                      .then(setEvalSummary)
+                      .catch((e) => setEvalError(e instanceof Error ? e.message : String(e)));
+                  }}
+                  className="rounded-lg bg-rose-700 px-3 py-1.5 font-semibold text-white hover:bg-rose-800"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : !evalSummary?.eval_report ? (
               <div className="rounded-xl border border-slate-200 bg-white p-6 text-xs text-slate-600">
-                No <code>docs/eval_report.json</code> found yet. Run{" "}
-                <code>evaluation/run_eval.py</code> to generate aggregate metrics.
+                No <code>docs/eval_report.json</code> found on this server. Run{" "}
+                <code>evaluation/run_eval.py</code> locally to generate offline simulated aggregate
+                metrics.
               </div>
             ) : (
               <>
+                <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-900">
+                  <strong>Offline Simulated Evaluation (Mock TMS — Not Live Delivery):</strong>{" "}
+                  Measures intent/action classification accuracy and mock-TMS booking invariants on
+                  300 synthetic/pilot conversations.{" "}
+                  {evalSummary.eval_report.is_simulated_offline === undefined
+                    ? "Legacy report snapshot detected; actioned intents shown instead of confirmed deliveries."
+                    : evalSummary.eval_report.ai_cost_note ||
+                      "Estimated AI token cost only; excludes WhatsApp/messaging and operator labor costs."}
+                </div>
+
                 <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                   <div className="rounded-xl border border-slate-200 bg-white p-4">
-                    <div className="text-xs text-slate-500">300-Conv Outcome Accuracy</div>
+                    <div className="text-xs text-slate-500">
+                      300-Conv Intent Accuracy (Simulated)
+                    </div>
                     <div className="mt-1 text-2xl font-bold text-emerald-700">
                       {evalSummary.eval_report.overall_accuracy_pct}%
                     </div>
                     <div className="text-[11px] text-slate-500">
                       {evalSummary.eval_report.passed_conversations} /{" "}
-                      {evalSummary.eval_report.total_conversations} passed
+                      {evalSummary.eval_report.total_conversations} simulated passes
                     </div>
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-white p-4">
-                    <div className="text-xs text-slate-500">Avg Cost / Rescued Shipment</div>
+                    <div className="text-xs text-slate-500">
+                      Est. AI Cost / Actioned Intent
+                    </div>
                     <div className="mt-1 text-2xl font-bold text-slate-900">
-                      ₹{evalSummary.eval_report.avg_cost_per_rescued_shipment_inr}
+                      {evalSummary.eval_report.cost_per_actioned_shipment_inr !== null &&
+                      evalSummary.eval_report.cost_per_actioned_shipment_inr !== undefined
+                        ? `₹${evalSummary.eval_report.cost_per_actioned_shipment_inr}`
+                        : "N/A"}
                     </div>
-                    <div className="text-[11px] text-emerald-700">
-                      {evalSummary.eval_report.under_inr_10_threshold
-                        ? "Meets < ₹10 Threshold"
-                        : "Above Threshold"}
+                    <div className="text-[11px] text-slate-600">
+                      Confirmed Cost / Rescue: N/A · ₹10 Benchmark: Unverified
                     </div>
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-white p-4">
-                    <div className="text-xs text-slate-500">Double-Bookings</div>
+                    <div className="text-xs text-slate-500">Double-Bookings (Simulated)</div>
                     <div className="mt-1 flex items-center gap-1.5 text-2xl font-bold text-emerald-700">
                       {evalSummary.eval_report.double_booking_count}
                       {evalSummary.eval_report.double_booking_count === 0 ? (
@@ -1223,16 +1768,16 @@ export default function App() {
                       )}
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      Idempotency + Lost-Write Reconciled
+                      Mock Idempotency + Lost-Write Reconciled
                     </div>
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-white p-4">
-                    <div className="text-xs text-slate-500">Rescued Shipments</div>
+                    <div className="text-xs text-slate-500">Actioned Intents (Simulated)</div>
                     <div className="mt-1 text-2xl font-bold text-slate-900">
-                      {evalSummary.eval_report.rescued_shipments_count}
+                      {evalSummary.eval_report.actioned_shipments_count ?? "N/A"}
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      Reattempt + Address + Prepaid
+                      Confirmed Rescued: N/A (Mock TMS) · Reattempt + Addr + Prepaid
                     </div>
                   </div>
                 </div>
@@ -1306,6 +1851,8 @@ export default function App() {
               </>
             )}
           </div>
+        )}
+          </>
         )}
       </main>
     </div>

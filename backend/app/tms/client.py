@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import random
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
+from pydantic import ValidationError
 from sqlalchemy import and_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -36,6 +39,9 @@ _TRANSIENT_STATUS_CODES = {500, 502, 503, 504}
 _SHARED_RATE_LIMITER = PerKeyRateLimiter(max_requests=30, window_seconds=60.0)
 _INFLIGHT_LOCKS_GUARD = asyncio.Lock()
 _INFLIGHT_WRITE_LOCKS: dict[str, asyncio.Lock] = {}
+_PINCODE_CACHE_TTL_SECONDS = 300.0
+_PINCODE_CACHE_MAX_ENTRIES = 256
+_PINCODE_CACHE: dict[tuple[str, str], tuple[float, PincodeServiceabilityResponse]] = {}
 
 
 class TmsClientError(Exception):
@@ -83,14 +89,36 @@ def _parse_retry_after(raw_header: str | None) -> float:
 
 def _reconcile_reattempt(shipment: dict[str, Any], payload: dict[str, Any]) -> bool:
     """Check whether GET /v1/shipments/{awb} already reflects the scheduled reattempt."""
-    target_date = str(payload.get("date", ""))
-    target_slot = str(payload.get("slot", "")).lower()
+    target_date = str(payload.get("date") or "").strip()
+    target_slot = str(payload.get("slot") or "").strip().lower()
+    if not target_date or not target_slot:
+        return False
+
+    # Observed live sandbox shape: next_attempt: {"date": "YYYY-MM-DD", "slot": "morning|afternoon|evening"}.
+    # If next_attempt is present and non-null, require an exact normalized match and never fall back
+    # to timeline text matching on malformed or mismatching shapes.
+    next_attempt = shipment.get("next_attempt")
+    if next_attempt is not None:
+        if not isinstance(next_attempt, dict):
+            return False
+        na_date = next_attempt.get("date")
+        na_slot = next_attempt.get("slot")
+        if not isinstance(na_date, str) or not isinstance(na_slot, str):
+            return False
+        return (
+            bool(na_date.strip())
+            and bool(na_slot.strip())
+            and na_date.strip() == target_date
+            and na_slot.strip().lower() == target_slot
+        )
 
     ship_date = str(
         shipment.get("reattempt_date") or shipment.get("scheduled_date") or ""
-    )
-    ship_slot = str(shipment.get("slot") or shipment.get("reattempt_slot") or "").lower()
-    if ship_date == target_date and ship_slot == target_slot:
+    ).strip()
+    ship_slot = str(
+        shipment.get("slot") or shipment.get("reattempt_slot") or ""
+    ).strip().lower()
+    if ship_date and ship_slot and ship_date == target_date and ship_slot == target_slot:
         return True
 
     for entry in shipment.get("timeline") or []:
@@ -132,8 +160,9 @@ def _reconcile_address(shipment: dict[str, Any], payload: dict[str, Any]) -> boo
 
 
 def _reconcile_prepaid(shipment: dict[str, Any], _payload: dict[str, Any]) -> bool:
-    """Check whether shipment payment_mode is already prepaid."""
-    return str(shipment.get("payment_mode", "")).strip().lower() == "prepaid"
+    """Check whether shipment payment_mode is already prepaid or prepaid-pending."""
+    mode = str(shipment.get("payment_mode", "")).strip().lower()
+    return mode in {"prepaid", "prepaid_pending", "payment_link_sent"}
 
 
 def _reconcile_rto(shipment: dict[str, Any], _payload: dict[str, Any]) -> bool:
@@ -210,6 +239,12 @@ class TmsClient:
                 headers=extra_headers,
             )
 
+    def _backoff_with_jitter(self, attempt: int) -> float:
+        base = self.base_backoff_seconds * (2**attempt)
+        if self._sleep is asyncio.sleep and base > 0:
+            return base * random.uniform(0.85, 1.15)
+        return base
+
     async def _request_with_retry(
         self,
         method: str,
@@ -234,7 +269,7 @@ class TmsClient:
                 logger.warning("TMS transport error on %s %s (attempt %s)", method, path, attempt + 1)
                 if attempt + 1 >= self.max_attempts:
                     raise TmsTransientError(f"Transport failure after {self.max_attempts} attempts") from exc
-                await self._sleep(self.base_backoff_seconds * (2**attempt))
+                await self._sleep(self._backoff_with_jitter(attempt))
                 continue
 
             if response.status_code == 429:
@@ -251,7 +286,7 @@ class TmsClient:
                     raise TmsTransientError(
                         f"TMS returned HTTP {response.status_code} after retries."
                     )
-                await self._sleep(self.base_backoff_seconds * (2**attempt))
+                await self._sleep(self._backoff_with_jitter(attempt))
                 continue
 
             if 400 <= response.status_code < 500:
@@ -309,8 +344,23 @@ class TmsClient:
         except ValueError as exc:
             raise PincodeNotServiceableError(str(exc)) from exc
 
+        cache_key = (self.base_url, valid_pin)
+        if self._transport is None:
+            cached = _PINCODE_CACHE.get(cache_key)
+            if cached is not None and (time.monotonic() - cached[0]) < _PINCODE_CACHE_TTL_SECONDS:
+                return cached[1]
+
         data = await self._request_with_retry("GET", f"/v1/pincodes/{valid_pin}")
-        return PincodeServiceabilityResponse.model_validate(data)
+        try:
+            parsed = PincodeServiceabilityResponse.model_validate(data)
+        except ValidationError as exc:
+            raise TmsClientError("Invalid pincode serviceability response from TMS.") from exc
+
+        if self._transport is None:
+            if len(_PINCODE_CACHE) >= _PINCODE_CACHE_MAX_ENTRIES:
+                _PINCODE_CACHE.clear()
+            _PINCODE_CACHE[cache_key] = (time.monotonic(), parsed)
+        return parsed
 
     def _append_timeline(
         self,

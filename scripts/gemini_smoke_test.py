@@ -26,7 +26,7 @@ BACKEND_DIR = REPO_ROOT / "backend"
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.config import get_settings  # noqa: E402
+from app.config import get_effective_gemini_model, get_settings  # noqa: E402
 from app.intelligence.llm_fallback import (  # noqa: E402
     MIN_LLM_CONFIDENCE,
     call_gemini_fallback,
@@ -164,7 +164,7 @@ def main() -> int:
         print("Refusing CLI arguments. Run with no args and enter key via hidden prompt.")
         return 2
 
-    default_model = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-2.5-flash"
+    default_model = get_effective_gemini_model()
     api_key = getpass.getpass("Enter GEMINI_API_KEY (hidden, kept in memory only): ").strip()
     if not api_key:
         print("No API key entered; aborted with 0 requests sent.")

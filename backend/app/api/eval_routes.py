@@ -98,8 +98,16 @@ async def create_eval_conversation(
     db: Session = Depends(get_db_session),
 ) -> EvalCreateConversationResponse:
     """Fetch tenant-scoped NDR details from TMS, start outreach, and return conversation_id."""
+    settings = get_settings()
+    base_url = settings.TMS_BASE_URL.strip()
+    if not base_url:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="TMS_BASE_URL is not configured.",
+        )
     tms_client = TmsClient(
         api_key=body.tms_api_key,
+        base_url=base_url,
         db=db,
         transport=_EVAL_TMS_TRANSPORT,
     )
@@ -184,8 +192,16 @@ async def post_eval_message(
             detail="Tenant TMS session key unavailable for this conversation.",
         )
 
+    settings = get_settings()
+    base_url = settings.TMS_BASE_URL.strip()
+    if not base_url:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="TMS_BASE_URL is not configured.",
+        )
     tms_client = TmsClient(
         api_key=tenant_api_key,
+        base_url=base_url,
         db=db,
         transport=_EVAL_TMS_TRANSPORT,
     )

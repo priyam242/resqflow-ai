@@ -15,6 +15,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -586,7 +587,12 @@ def test_maintenance_cycle_retries_pending_opt_out_and_reconciles_ndrs(monkeypat
         # Pass 1: TMS /opt-out still returns 500 -> local opted_out remains True & status pending.
         res1 = asyncio.run(run_maintenance_cycle(db, tms_client=client))
         assert res1["status"] == "ok"
-        assert res1["polling"] == {"fetched": 1, "created": 1, "existing": 0}
+        assert res1["polling"] == {
+            "fetched": 1,
+            "created": 1,
+            "existing": 0,
+            "outreach_started": 1,
+        }
         assert res1["opt_out_retry"] == {
             "attempted": 1,
             "synced": 0,
@@ -810,3 +816,115 @@ def test_scheduler_fails_closed_on_supabase_transaction_pooler() -> None:
 
     res = asyncio.run(run_maintenance_cycle(_FakeSession()))  # type: ignore[arg-type]
     assert res["status"] == "skipped_unsafe_transaction_pooler_lock"
+
+
+def test_ops_and_chat_fail_clearly_without_tms_base_url(monkeypatch) -> None:
+    """Ops TMS actions and chat simulator require explicit TMS_BASE_URL (no hardcoded URL fallback)."""
+    import app.api.chat_routes as chat_routes
+    import app.api.eval_routes as eval_routes
+    import app.api.ops_routes as ops_routes
+    from app.database import get_db_session
+    from app.main import app
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("TMS_BASE_URL", "")
+    monkeypatch.setenv("TMS_API_KEY", "test-ops-key")
+    monkeypatch.setenv("OPS_USERNAME", "ops")
+    monkeypatch.setenv("OPS_PASSWORD", "test-ops-pass")
+    monkeypatch.setenv("EVAL_ENABLED", "true")
+    get_settings.cache_clear()
+
+    engine = create_db_engine("sqlite:///:memory:")
+    init_db(engine)
+    sf = get_session_factory(engine)
+    db = sf()
+    ship = Shipment(
+        awb="AWB_NO_URL_1",
+        ndr_id="NDR_NO_URL_1",
+        city="Pune",
+        pincode="411001",
+        status="open",
+        tms_api_key_hash=hash_api_key("test-ops-key"),
+    )
+    db.add(ship)
+    db.flush()
+    conv = Conversation(
+        shipment_id=ship.id,
+        awb=ship.awb,
+        tms_api_key_hash=ship.tms_api_key_hash,
+        language="en",
+        state="awaiting_reply",
+    )
+    db.add(conv)
+    db.commit()
+    cid = conv.id
+    db.close()
+
+    def override_db():
+        s = sf()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    outbound_calls: list[str] = []
+
+    def fail_if_called(req: httpx.Request) -> httpx.Response:
+        outbound_calls.append(str(req.url))
+        return httpx.Response(500)
+
+    mock_transport = httpx.MockTransport(fail_if_called)
+    app.dependency_overrides[get_db_session] = override_db
+    chat_routes.set_chat_tms_transport(mock_transport)
+    ops_routes.set_ops_tms_transport(mock_transport)
+    eval_routes.set_eval_tms_transport(mock_transport)
+
+    try:
+        client = TestClient(app)
+        ops_auth = ("ops", "test-ops-pass")
+
+        # 1. Chat simulator requires explicit TMS_BASE_URL
+        r_chat = client.post(
+            f"/api/chat/{cid}/customer-reply",
+            json={"text": "tomorrow morning"},
+            auth=ops_auth,
+        )
+        assert r_chat.status_code == 503
+        assert "TMS_BASE_URL" in r_chat.json()["detail"]
+
+        # 2. Ops sandbox bootstrap requires explicit TMS_BASE_URL
+        r_boot = client.post("/api/ops/sandbox/bootstrap", auth=ops_auth)
+        assert r_boot.status_code == 503
+        assert "TMS_BASE_URL" in r_boot.json()["detail"]
+
+        # 3. Ops manual TMS write requires explicit TMS_BASE_URL (while note-only message still works)
+        r_action = client.post(
+            f"/api/ops/conversations/{cid}/operator-message",
+            json={"text": "Switching to prepaid", "action": "prepaid"},
+            auth=ops_auth,
+        )
+        assert r_action.status_code == 503
+        assert "TMS_BASE_URL" in r_action.json()["detail"]
+
+        r_note = client.post(
+            f"/api/ops/conversations/{cid}/operator-message",
+            json={"text": "Operator internal note"},
+            auth=ops_auth,
+        )
+        assert r_note.status_code == 200
+
+        # 4. Eval endpoint contract preserved and fails closed cleanly with 503 (0 outbound requests)
+        r_eval = client.post(
+            "/api/eval/conversations",
+            json={"awb": "AWB_EVAL_NO_URL", "tms_api_key": "eval-key"},
+        )
+        assert r_eval.status_code == 503
+        assert "TMS_BASE_URL" in r_eval.json()["detail"]
+        assert outbound_calls == []
+    finally:
+        chat_routes.set_chat_tms_transport(None)
+        ops_routes.set_ops_tms_transport(None)
+        eval_routes.set_eval_tms_transport(None)
+        app.dependency_overrides.clear()
+        engine.dispose()
+        get_settings.cache_clear()

@@ -473,11 +473,18 @@ def test_rules_first_approved_pattern_and_stop_bypass_gemini(monkeypatch) -> Non
     try:
         db.add(
             ApprovedPattern(
-                pattern_text="after tea works",
-                normalized_pattern="after tea works",
+                pattern_text="cues en ask_dispatch time_after_sunset",
+                normalized_pattern="cues en ask_dispatch time_after_sunset",
                 language="en",
                 intent="reattempt",
-                slots_json={"date": "2026-12-23", "slot": "evening"},
+                slots_json={
+                    "cue_tags": ["ask_dispatch", "time_after_sunset"],
+                    "has_negation": False,
+                    "has_uncertainty": False,
+                    "allowed_states": ["awaiting_reply"],
+                    "day_offset": 1,
+                    "slot": "evening",
+                },
                 approved_by="ops_admin",
                 is_active=True,
             )
@@ -504,12 +511,15 @@ def test_rules_first_approved_pattern_and_stop_bypass_gemini(monkeypatch) -> Non
         asyncio.run(orch.handle_customer_message(conv, ship, "tomorrow morning please"))
         assert gemini_calls == 0
 
-        # Reset and hit Gate 2 approved pattern -> 0 Gemini calls
+        # Reset and hit Gate 2 approved pattern -> 0 Gemini calls AND resolves via Gate 2
         conv.state = "awaiting_reply"
         conv.pending_action = None
+        conv.pending_payload_json = None
         db.commit()
-        asyncio.run(orch.handle_customer_message(conv, ship, "actually after tea works"))
+        asyncio.run(orch.handle_customer_message(conv, ship, "Please dispatch after sunset"))
         assert gemini_calls == 0
+        assert conv.state == "awaiting_confirmation"
+        assert conv.pending_action == "reattempt"
 
         # STOP -> 0 Gemini calls, local opt-out durable even when TMS returns 500
         asyncio.run(orch.handle_customer_message(conv, ship, "STOP"))

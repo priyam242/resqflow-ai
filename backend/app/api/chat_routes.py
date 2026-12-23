@@ -24,7 +24,6 @@ router = APIRouter(
     dependencies=[Depends(require_ops_auth)],
 )
 
-_DEFAULT_SANDBOX_URL = "https://d2fx6o52qv8n2b.cloudfront.net"
 _CHAT_TMS_TRANSPORT: httpx.AsyncBaseTransport | None = None
 
 
@@ -62,7 +61,12 @@ async def simulate_customer_reply(
     if not api_key:
         api_key = settings.TMS_API_KEY.strip()
 
-    base_url = (settings.TMS_BASE_URL or _DEFAULT_SANDBOX_URL).strip()
+    base_url = settings.TMS_BASE_URL.strip()
+    if not base_url:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="TMS_BASE_URL is not configured.",
+        )
     tms_client = TmsClient(
         api_key=api_key,
         base_url=base_url,

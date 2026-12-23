@@ -26,9 +26,15 @@ _PG_ADVISORY_LOCK_ID = 73771001
 
 
 def _is_transaction_pooler_url(url_str: str) -> bool:
-    """Detect Supabase/PgBouncer transaction-pooling URLs where session locks are unsafe."""
+    """Detect PgBouncer / Neon transaction-pooling URLs where session advisory locks are unsafe."""
     lowered = url_str.lower()
-    return ":6543" in lowered or "pooler.supabase.com" in lowered
+    return (
+        "-pooler." in lowered
+        or ".pooler." in lowered
+        or "pooler." in lowered
+        or ":6543" in lowered
+        or "pgbouncer=true" in lowered
+    )
 
 
 def _resolve_tenant_tms_key(
@@ -166,8 +172,8 @@ async def run_maintenance_cycle(
 
     Concurrency & pooling safety:
     - Always acquires an in-process asyncio.Lock to prevent overlapping cycles in one worker.
-    - On PostgreSQL transaction poolers (e.g., Supabase port 6543), session-level
-      advisory locks are unsafe across pooled transactions, so it fails closed
+    - On PgBouncer / Neon transaction pooler connections (-pooler., pgbouncer=true, etc.),
+      session-level advisory locks are unsafe across pooled transactions, so it fails closed
       ("skipped_unsafe_transaction_pooler_lock").
     - On direct PostgreSQL session connections, acquires/releases pg_try_advisory_lock
       on a dedicated AUTOCOMMIT connection separate from the ORM session.
@@ -187,7 +193,7 @@ async def run_maintenance_cycle(
             if _is_transaction_pooler_url(url_str):
                 return {
                     "status": "skipped_unsafe_transaction_pooler_lock",
-                    "reason": "Session advisory locks are unsafe under PgBouncer transaction pooling (port 6543).",
+                    "reason": "Session advisory locks are unsafe under PgBouncer/Neon transaction pooling.",
                 }
             lock_conn = bind.connect().execution_options(isolation_level="AUTOCOMMIT")
             pg_locked = bool(
@@ -217,7 +223,9 @@ async def run_maintenance_cycle(
 
             if resolved_tms is not None:
                 try:
-                    polling: dict[str, Any] = await poll_and_reconcile_ndrs(db, resolved_tms)
+                    polling: dict[str, Any] = await poll_and_reconcile_ndrs(
+                        db, resolved_tms, auto_outreach=True
+                    )
                 except TmsClientError as exc:
                     polling = {"error": type(exc).__name__}
             else:

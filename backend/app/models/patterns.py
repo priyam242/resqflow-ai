@@ -41,7 +41,7 @@ class PatternCandidate(Base):
     language: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
     proposed_intent: Mapped[str] = mapped_column(String(64), nullable=False)
     slots_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    status: Mapped[str] = mapped_column(String(32), default="pending", index=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending_approval", index=True, nullable=False)
     reviewed_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False

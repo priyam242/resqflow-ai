@@ -1,8 +1,9 @@
 """SQLAlchemy 2 database engine and session management.
 
-Supports Supabase PostgreSQL Transaction Pooler (port 6543) in production
-with prepare_threshold=None and SSL enforcement, plus seamless local SQLite
-when DATABASE_URL is empty. Does not open any connection on import.
+Supports Neon PostgreSQL (direct and PgBouncer pooled URLs) in production
+with psycopg3, SSL enforcement, pool recovery, and prepare_threshold=None,
+plus seamless local SQLite when DATABASE_URL is empty. Does not open any
+connection on import.
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ def create_db_engine(
     *,
     app_env: str | None = None,
 ) -> Engine:
-    """Create a SQLAlchemy 2 Engine for SQLite or Supabase PostgreSQL."""
+    """Create a SQLAlchemy 2 Engine for SQLite or Neon/PostgreSQL."""
     resolved_url = normalize_database_url(
         database_url if database_url is not None else get_settings().DATABASE_URL,
         app_env=app_env,
@@ -65,11 +66,16 @@ def create_db_engine(
             kwargs["poolclass"] = StaticPool
         return create_engine(resolved_url, **kwargs)
 
-    # prepare_threshold=None disables psycopg3 prepared statements for Supabase PgBouncer port 6543.
+    # prepare_threshold=None disables psycopg3 server-side prepared statements for
+    # pooled Neon / PgBouncer connections; pool_pre_ping & pool_recycle recover stale
+    # serverless idle SSL connections cleanly.
     return create_engine(
         resolved_url,
         pool_pre_ping=True,
         pool_recycle=300,
+        pool_size=5,
+        max_overflow=10,
+        pool_timeout=30,
         connect_args={"prepare_threshold": None},
     )
 

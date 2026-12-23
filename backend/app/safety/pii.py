@@ -235,11 +235,12 @@ ALLOWED_LLM_STATES = {
 # Closed allowlist of semantic intent cues mapped strictly to static tag names.
 # No substring of raw customer text is ever copied into the outbound payload.
 _ALLOWLISTED_CUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("ask_dispatch", re.compile(r"(?i)(?:\b(?:dispatch|send|ship|bhej\w*)\b|भेज|அனுப்பு)")),
+    ("ask_dispatch", re.compile(r"(?i)(?:\b(?:dispatch|send|ship|bhej\w*)\b|भेज|அனுப்பு|டெலிவரி)")),
     ("ask_reschedule", re.compile(r"(?i)(?:\b(?:reschedule|reattempt|deliver\w*|try|attempt|dubara|phir\s+se)\b|दोबारा|फिर से|மீண்டும்)")),
     ("ask_later_try", re.compile(r"(?i)(?:\b(?:later|baad\s+mein|baad\s+me|afterwards|some\s+other\s+time)\b|बाद में|பிறகு)")),
-    ("ask_hold", re.compile(r"(?i)(?:\b(?:hold|pause|wait|ruk\w*|roko)\b|रुक|காத்திருக்க)")),
+    ("ask_hold", re.compile(r"(?i)(?:\b(?:hold|pause|wait|keep|rakhna|ruk\w*|roko)\b|रुक|காத்திருக்க)")),
     ("ask_cancel_or_return", re.compile(r"(?i)(?:\b(?:cancel|return|wapas|refuse|rto)\b|रद्द|वापस|திருப்பி|ரத்து)")),
+    ("not_ordered_cue", re.compile(r"(?i)(?:\b(?:never\s+ordered|didn't\s+order|did\s+not\s+order|wrong\s+order)\b|\border\b.*\bnahi\s+kiya\b|ऑर्डर.*नहीं\s*किया|ஆர்டர் செய்யவில்லை)")),
     ("ask_online_payment", re.compile(r"(?i)(?:\b(?:online|upi|prepaid|gpay|paytm|phonepe|card)\b|ऑनलाइन|ஆன்லைன்)")),
     ("ask_address_change", re.compile(r"(?i)(?:\b(?:change\s+address|shift|relocate|office\s+address)\b|पता बदल|முகவரி மாற்று)")),
     ("time_after_sunset", re.compile(r"(?i)(?:\b(?:after\s+sunset|sunset|dusk|night|raat|after\s+dark)\b|रात|இரவு)")),
@@ -267,6 +268,7 @@ _UNCERTAINTY_CUE_RE = re.compile(
 )
 
 _MEANINGFUL_CUE_TAGS = {tag for tag, _ in _ALLOWLISTED_CUE_PATTERNS}
+MEANINGFUL_CUE_TAGS: frozenset[str] = frozenset(_MEANINGFUL_CUE_TAGS)
 
 
 @dataclass(frozen=True)

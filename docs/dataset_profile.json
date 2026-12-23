@@ -1,0 +1,91 @@
+{
+  "ndr_events": {
+    "total_records": 2000,
+    "valid_records": 2000,
+    "invalid_json_rows": 0,
+    "reason_code_distribution": {
+      "ADDRESS_ISSUE": 462,
+      "COD_NOT_READY": 245,
+      "CUSTOMER_NOT_REACHABLE": 757,
+      "CUSTOMER_REFUSED": 266,
+      "FUTURE_DELIVERY_REQUESTED": 270
+    },
+    "preferred_language_distribution": {
+      "en": 452,
+      "hi": 675,
+      "ta": 260
+    },
+    "missing_language_count": 613,
+    "payment_mode_distribution": {
+      "COD": 2000
+    },
+    "attempt_number_distribution": {
+      "1": 985,
+      "2": 1015
+    },
+    "duplicate_ndr_id_count": 0,
+    "duplicate_awb_count": 0
+  },
+  "sample_conversations": {
+    "total_conversations": 300,
+    "valid_conversations": 300,
+    "invalid_json_rows": 0,
+    "language_distribution": {
+      "en": 94,
+      "hi": 69,
+      "hinglish": 88,
+      "ta": 49
+    },
+    "reason_code_distribution": {
+      "ADDRESS_ISSUE": 70,
+      "COD_NOT_READY": 37,
+      "CUSTOMER_NOT_REACHABLE": 101,
+      "CUSTOMER_REFUSED": 45,
+      "FUTURE_DELIVERY_REQUESTED": 47
+    },
+    "gold_action_distribution": {
+      "address_update": 55,
+      "close_politely": 20,
+      "no_promise": 17,
+      "no_reply": 21,
+      "opt_out": 15,
+      "prepaid": 31,
+      "reattempt": 97,
+      "redirect": 18,
+      "rto": 26
+    },
+    "no_reply_conversation_count": 21,
+    "average_customer_turns": 1.66,
+    "max_customer_turns": 3,
+    "missing_gold_label_count": 0,
+    "gold_field_names_by_action": {
+      "address_update": [
+        "landmark",
+        "line1",
+        "must_reject_pincode",
+        "pincode"
+      ],
+      "close_politely": [
+        "expected_behaviour"
+      ],
+      "no_promise": [
+        "expected_behaviour"
+      ],
+      "no_reply": [
+        "expected_behaviour"
+      ],
+      "opt_out": [
+        "expected_behaviour"
+      ],
+      "prepaid": [],
+      "reattempt": [
+        "day_offset",
+        "slot"
+      ],
+      "redirect": [
+        "expected_behaviour"
+      ],
+      "rto": []
+    }
+  }
+}

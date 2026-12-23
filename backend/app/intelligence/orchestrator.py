@@ -8,6 +8,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -23,7 +24,13 @@ from ..schemas.tms import (
     validate_indian_pincode,
     validate_ist_reattempt_date,
 )
-from ..tms.client import PincodeNotServiceableError, TmsClient, TmsClientError
+from ..tms.client import (
+    PincodeNotServiceableError,
+    TmsClient,
+    TmsClientError,
+    TmsPermanentError,
+    TmsTransientError,
+)
 from . import templates
 from .language import LanguageCode, detect_language, resolve_initial_language
 from .llm_fallback import MIN_LLM_CONFIDENCE, call_gemini_fallback
@@ -136,53 +143,203 @@ class ConversationOrchestrator:
         self.db.refresh(conversation)
         return conversation, greeting
 
+    @staticmethod
+    def _resolve_relative_reattempt(
+        day_offset: int,
+        slot: str | None,
+        today_ist: date,
+    ) -> tuple[dict[str, Any], str | None, str | None]:
+        """Resolve a relative day_offset (0..3) into an IST date with Sunday protection."""
+        target = today_ist + timedelta(days=day_offset)
+        try:
+            valid = validate_ist_reattempt_date(target, today_ist=today_ist)
+            return {"date": valid.isoformat(), "slot": slot}, None, None
+        except ValueError:
+            valid = nearest_valid_ist_date(target, today_ist)
+            return (
+                {"date": valid.isoformat(), "slot": slot or "morning"},
+                "sunday_or_out_of_range",
+                valid.isoformat(),
+            )
+
+    def _clarify_and_clear_pending(
+        self,
+        conversation: Conversation,
+        lang: LanguageCode,
+        *,
+        intent_detected: str = "clarify_invalid_slots",
+    ) -> str:
+        conversation.pending_action = None
+        conversation.pending_payload_json = None
+        conversation.state = "awaiting_reply"
+        reply = templates.clarify_delivery(lang)
+        self._save_message(
+            conversation,
+            sender="agent",
+            text=reply,
+            intent_detected=intent_detected,
+            resolution_source="template",
+        )
+        self.db.commit()
+        return reply
+
     async def _execute_confirmed_action(
         self,
         conversation: Conversation,
         shipment: Shipment,
         lang: LanguageCode,
     ) -> str:
-        """Execute the customer-confirmed action via idempotent TmsClient."""
+        """Validate required slots and execute customer-confirmed action via idempotent TmsClient."""
         action = conversation.pending_action or ""
         payload = dict(conversation.pending_payload_json or {})
 
-        if action == "reattempt":
-            req = ReattemptRequest.model_validate(
-                {
-                    "date": str(payload["date"]),
-                    "slot": payload["slot"],
-                    "note": "Customer confirmed via ResQFlow AI",
-                },
-                context={"today_ist": self._today_ist_fn()},
+        # Step A: Deterministic slot/field validation before any TMS call.
+        try:
+            if action == "reattempt":
+                raw_date = payload.get("date")
+                raw_slot = payload.get("slot")
+                if not isinstance(raw_date, str) or not raw_date.strip() or not isinstance(raw_slot, str) or not raw_slot.strip():
+                    return self._clarify_and_clear_pending(conversation, lang)
+                reattempt_req = ReattemptRequest.model_validate(
+                    {
+                        "date": raw_date.strip(),
+                        "slot": raw_slot.strip().lower(),
+                        "note": "Customer confirmed via ResQFlow AI",
+                    },
+                    context={"today_ist": self._today_ist_fn()},
+                )
+            elif action == "address_update":
+                raw_line1 = str(payload.get("line1") or "").strip()
+                raw_city = str(payload.get("city") or shipment.city or "").strip()
+                raw_pin = str(payload.get("pincode") or "").strip()
+                if not raw_line1 or not raw_city or not raw_pin:
+                    return self._clarify_and_clear_pending(conversation, lang)
+                address_req = AddressUpdateRequest(
+                    line1=raw_line1,
+                    landmark=str(payload.get("landmark") or "").strip(),
+                    city=raw_city,
+                    pincode=raw_pin,
+                )
+            elif action == "prepaid":
+                pass
+            elif action == "rto":
+                raw_reason = str(payload.get("reason") or "").strip() or "customer_requested_return"
+                rto_req = RtoRequest(reason=raw_reason)
+            else:
+                return self._clarify_and_clear_pending(conversation, lang, intent_detected="clarify")
+        except (KeyError, TypeError, ValueError, ValidationError):
+            return self._clarify_and_clear_pending(conversation, lang)
+
+        # Step B: Execute TMS write-back with deliberate handling of permanent/transient/unknown errors.
+        try:
+            if action == "reattempt":
+                await self.tms_client.schedule_reattempt(shipment.awb, reattempt_req)
+                shipment.status = "reattempt_scheduled"
+                detail = f"{reattempt_req.date.isoformat()} {reattempt_req.slot}"
+            elif action == "address_update":
+                await self.tms_client.update_address(shipment.awb, address_req)
+                shipment.address_line1 = address_req.line1
+                shipment.city = address_req.city
+                shipment.pincode = address_req.pincode
+                shipment.status = "address_updated"
+                detail = f"pincode {address_req.pincode}"
+            elif action == "prepaid":
+                await self.tms_client.switch_to_prepaid(shipment.awb)
+                shipment.payment_mode = "prepaid"
+                shipment.status = "prepaid_link_sent"
+                detail = "prepaid link triggered by TMS"
+            else:
+                await self.tms_client.confirm_rto(shipment.awb, rto_req)
+                shipment.status = "rto_confirmed"
+                detail = "RTO confirmed"
+        except PincodeNotServiceableError:
+            bad_pin = str(payload.get("pincode") or "")
+            conversation.state = "awaiting_pincode"
+            conversation.pending_action = "address_update"
+            conversation.pending_payload_json = {
+                "line1": str(payload.get("line1") or ""),
+                "landmark": str(payload.get("landmark") or ""),
+                "city": str(payload.get("city") or shipment.city or ""),
+            }
+            reply = templates.ask_valid_pincode(bad_pin, lang, not_serviceable=True)
+            self._save_message(
+                conversation,
+                sender="agent",
+                text=reply,
+                intent_detected="address_pincode_unserviceable",
+                resolution_source="template",
             )
-            await self.tms_client.schedule_reattempt(shipment.awb, req)
-            shipment.status = "reattempt_scheduled"
-            detail = f"{req.date.isoformat()} {req.slot}"
-        elif action == "address_update":
-            req = AddressUpdateRequest(
-                line1=str(payload.get("line1", "")),
-                landmark=str(payload.get("landmark", "")),
-                city=str(payload.get("city") or shipment.city or "Unknown"),
-                pincode=str(payload.get("pincode", "")),
+            self._add_timeline(
+                shipment,
+                event_type="address_pincode_unserviceable",
+                actor="tms_client",
+                summary=f"TMS rejected pincode {bad_pin} as unserviceable.",
             )
-            await self.tms_client.update_address(shipment.awb, req)
-            shipment.address_line1 = req.line1
-            shipment.city = req.city
-            shipment.pincode = req.pincode
-            shipment.status = "address_updated"
-            detail = f"pincode {req.pincode}"
-        elif action == "prepaid":
-            await self.tms_client.switch_to_prepaid(shipment.awb)
-            shipment.payment_mode = "prepaid"
-            shipment.status = "prepaid_link_sent"
-            detail = "prepaid link triggered by TMS"
-        elif action == "rto":
-            reason = str(payload.get("reason") or "customer_requested_return")
-            await self.tms_client.confirm_rto(shipment.awb, RtoRequest(reason=reason))
-            shipment.status = "rto_confirmed"
-            detail = "RTO confirmed"
-        else:
-            return templates.clarify_delivery(lang)
+            self.db.commit()
+            return reply
+        except TmsPermanentError as exc:
+            # Deterministic non-retryable rejection (4xx): do NOT mark resolved or confirmed.
+            conversation.assigned_mode = "human"
+            conversation.state = "human_active"
+            conversation.resolved_outcome = None
+            conversation.resolved_at = None
+            conversation.pending_action = action
+            conversation.pending_payload_json = payload
+            reply = templates.tms_temporary_handoff(lang, uncertain_outcome=False)
+            self._save_message(
+                conversation,
+                sender="agent",
+                text=reply,
+                intent_detected=f"{action}_tms_permanent_error",
+                resolution_source="template",
+            )
+            self._add_timeline(
+                shipment,
+                event_type=f"{action}_tms_permanent_error",
+                actor="tms_client",
+                summary=f"TMS rejected {action} permanently (HTTP {exc.status_code}); escalated to human ops.",
+                metadata={"http_status": exc.status_code, "action": action},
+            )
+            logger.warning(
+                "TMS permanent error on confirmed %s for %s (HTTP %s).",
+                action,
+                shipment.awb,
+                exc.status_code,
+            )
+            self.db.commit()
+            return reply
+        except (TmsTransientError, TmsClientError) as exc:
+            # Ambiguous / unobservable write outcome after bounded retries & GET reconciliation:
+            # preserve pending state & IdempotencyRecord for ops without asserting applied or unapplied.
+            conversation.assigned_mode = "human"
+            conversation.state = "human_active"
+            conversation.resolved_outcome = None
+            conversation.resolved_at = None
+            conversation.pending_action = action
+            conversation.pending_payload_json = payload
+            reply = templates.tms_temporary_handoff(lang, uncertain_outcome=True)
+            self._save_message(
+                conversation,
+                sender="agent",
+                text=reply,
+                intent_detected=f"{action}_tms_outcome_unknown",
+                resolution_source="template",
+            )
+            self._add_timeline(
+                shipment,
+                event_type=f"{action}_tms_outcome_unknown",
+                actor="tms_client",
+                summary=f"TMS {action} outcome is unverified after retries; escalated to human ops.",
+                metadata={"error_type": type(exc).__name__, "action": action},
+            )
+            logger.warning(
+                "TMS %s outcome unverified for %s (%s); handed off to ops.",
+                action,
+                shipment.awb,
+                type(exc).__name__,
+            )
+            self.db.commit()
+            return reply
 
         conversation.state = "resolved"
         conversation.resolved_outcome = action
@@ -331,12 +488,34 @@ class ConversationOrchestrator:
         )
 
         if match is None:
-            approved = lookup_approved_pattern(self.db, customer_text, language=lang)
-            if approved is not None:
+            approved_hit = lookup_approved_pattern(
+                self.db,
+                customer_text,
+                language=lang,
+                state=conversation.state,
+                reason_code=shipment.reason_code,
+                customer_name=shipment.customer_name,
+                address_line1=shipment.address_line1,
+            )
+            if approved_hit is not None:
+                approved_pat, spec = approved_hit
                 resolution_source = "approved_pattern"
+                kb_payload: dict[str, Any] = {}
+                kb_val_err: str | None = None
+                kb_suggested: str | None = None
+                if approved_pat.intent == "reattempt" and spec.day_offset is not None:
+                    kb_payload, kb_val_err, kb_suggested = self._resolve_relative_reattempt(
+                        spec.day_offset, spec.slot, today_ist
+                    )
+                elif approved_pat.intent == "prepaid":
+                    kb_payload = {"mode": "prepaid"}
+                elif approved_pat.intent == "rto":
+                    kb_payload = {"reason": spec.rto_reason or "customer_requested_return"}
                 match = RuleMatch(
-                    intent=approved.intent,
-                    payload=dict(approved.slots_json or {}),
+                    intent=approved_pat.intent,
+                    payload=kb_payload,
+                    validation_error=kb_val_err,
+                    suggested_date=kb_suggested,
                 )
 
         if match is None:
@@ -397,26 +576,26 @@ class ConversationOrchestrator:
                 ):
                     resolution_source = "llm"
                     payload: dict[str, Any] = {}
+                    candidate_slots: dict[str, Any] = {}
                     val_err: str | None = None
                     suggested: str | None = None
                     if extracted.intent == "reattempt":
                         offset = extracted.day_offset if extracted.day_offset is not None else 1
-                        target = today_ist + timedelta(days=offset)
-                        try:
-                            valid = validate_ist_reattempt_date(target, today_ist=today_ist)
-                            payload = {"date": valid.isoformat(), "slot": extracted.slot}
-                        except ValueError:
-                            valid = nearest_valid_ist_date(target, today_ist)
-                            payload = {
-                                "date": valid.isoformat(),
-                                "slot": extracted.slot or "morning",
+                        payload, val_err, suggested = self._resolve_relative_reattempt(
+                            offset, extracted.slot, today_ist
+                        )
+                        if extracted.day_offset is not None and extracted.slot is not None:
+                            candidate_slots = {
+                                "day_offset": extracted.day_offset,
+                                "slot": extracted.slot,
                             }
-                            val_err = "sunday_or_out_of_range"
-                            suggested = valid.isoformat()
                     elif extracted.intent == "rto":
-                        payload = {"reason": extracted.rto_reason or "customer_requested_return"}
+                        reason_val = extracted.rto_reason or "customer_requested_return"
+                        payload = {"reason": reason_val}
+                        candidate_slots = {"rto_reason": reason_val}
                     elif extracted.intent == "prepaid":
                         payload = {"mode": "prepaid"}
+                        candidate_slots = {"mode": "prepaid"}
 
                     match = RuleMatch(
                         intent=extracted.intent,
@@ -424,13 +603,14 @@ class ConversationOrchestrator:
                         validation_error=val_err,
                         suggested_date=suggested,
                     )
-                    record_pattern_candidate(
-                        self.db,
-                        language=lang,
-                        proposed_intent=extracted.intent,
-                        slots=payload,
-                        allowlisted_payload=llm_res.allowlisted_payload,
-                    )
+                    if candidate_slots:
+                        record_pattern_candidate(
+                            self.db,
+                            language=lang,
+                            proposed_intent=extracted.intent,
+                            slots=candidate_slots,
+                            allowlisted_payload=llm_res.allowlisted_payload,
+                        )
 
         # Step 3: Deterministic Confirmation & Action Execution.
         if match is None:
@@ -482,8 +662,10 @@ class ConversationOrchestrator:
             return [reply]
 
         if match.intent == "reattempt":
-            chosen_date = str(match.payload["date"])
+            chosen_date = str(match.payload.get("date") or "").strip()
             chosen_slot = match.payload.get("slot")
+            if not chosen_date:
+                return [self._clarify_and_clear_pending(conversation, lang)]
             if match.validation_error:
                 conversation.pending_action = "reattempt"
                 conversation.pending_payload_json = {
@@ -536,6 +718,35 @@ class ConversationOrchestrator:
                 pin_resp = await self.tms_client.check_pincode(valid_pin)
             except PincodeNotServiceableError:
                 pin_resp = None
+            except TmsClientError as exc:
+                conversation.pending_action = "address_update"
+                conversation.pending_payload_json = {**draft, "pincode": valid_pin}
+                conversation.assigned_mode = "human"
+                conversation.state = "human_active"
+                conversation.resolved_outcome = None
+                conversation.resolved_at = None
+                reply = templates.tms_temporary_handoff(lang, uncertain_outcome=False)
+                self._save_message(
+                    conversation,
+                    sender="agent",
+                    text=reply,
+                    intent_detected="pincode_check_tms_error",
+                    resolution_source="template",
+                )
+                self._add_timeline(
+                    shipment,
+                    event_type="pincode_check_tms_error",
+                    actor="tms_client",
+                    summary="Pincode serviceability check failed due to TMS error; escalated to human ops.",
+                    metadata={"error_type": type(exc).__name__, "pincode": valid_pin},
+                )
+                logger.warning(
+                    "TMS pincode check error for %s (%s); handed off to ops.",
+                    shipment.awb,
+                    type(exc).__name__,
+                )
+                self.db.commit()
+                return [reply]
 
             if pin_resp is None or not pin_resp.serviceable:
                 conversation.pending_action = "address_update"

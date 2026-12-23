@@ -9,7 +9,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..config import get_settings
+from ..config import get_effective_gemini_model, get_settings
 from ..safety.pii import (
     AllowlistedLlmPayload,
     build_allowlisted_llm_representation,
@@ -106,7 +106,7 @@ async def call_gemini_fallback(
             logger.info("External AI fallback skipped: %s", block_reason)
             return None
 
-    model = (settings.GEMINI_MODEL or "gemini-2.5-flash").strip()
+    model = get_effective_gemini_model(settings)
 
     system_prompt = (
         "You infer delivery recovery intent strictly from allowlisted non-PII cue tags. "

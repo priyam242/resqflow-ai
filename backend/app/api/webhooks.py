@@ -55,7 +55,7 @@ def receive_tms_webhook(
     raw_event = payload.get("data") or payload.get("payload") or payload
     if not isinstance(raw_event, dict):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invalid webhook payload format.",
         )
 
@@ -63,7 +63,7 @@ def receive_tms_webhook(
         event = NdrEventPayload.model_validate(raw_event)
     except ValidationError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invalid NDR event fields in webhook payload.",
         ) from exc
 

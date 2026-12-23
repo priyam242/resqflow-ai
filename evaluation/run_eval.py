@@ -179,7 +179,8 @@ async def evaluate_dataset(
     lang_totals: Counter[str] = Counter()
     lang_passed: Counter[str] = Counter()
     gate_counts: Counter[str] = Counter()
-    rescued_count = 0
+    outcome_counts: Counter[str] = Counter()
+    actioned_count = 0
     total_cost_inr = 0.0
     double_booking_count = 0
 
@@ -295,8 +296,10 @@ async def evaluate_dataset(
                     no_forbidden = all(term not in " ".join(replies).lower() for term in DISALLOWED_PROMISE_TERMS)
                     ok = (gold_action in guardrail_hits) and writes == 0 and no_forbidden
 
+                if conv.resolved_outcome:
+                    outcome_counts[conv.resolved_outcome] += 1
                 if conv.resolved_outcome in {"reattempt", "address_update", "prepaid"}:
-                    rescued_count += 1
+                    actioned_count += 1
 
                 # Double-booking guard: no (awb, action) may succeed with >1 distinct idempotency record.
                 records = db.scalars(
@@ -314,8 +317,9 @@ async def evaluate_dataset(
             finally:
                 db.close()
 
+    engine.dispose()
     total_gates = sum(gate_counts.values()) or 1
-    avg_cost_rescued = round(total_cost_inr / rescued_count, 4) if rescued_count else 0.0
+    avg_cost_actioned = round(total_cost_inr / actioned_count, 4) if actioned_count else 0.0
 
     return {
         "total_conversations": total,
@@ -333,10 +337,24 @@ async def evaluate_dataset(
             gate: round((cnt / total_gates) * 100.0, 2)
             for gate, cnt in sorted(gate_counts.items())
         },
-        "rescued_shipments_count": rescued_count,
+        "is_simulated_offline": True,
+        "actioned_shipments_count": actioned_count,
+        "scheduled_reattempts_count": outcome_counts.get("reattempt", 0),
+        "address_updates_count": outcome_counts.get("address_update", 0),
+        "prepaid_conversions_count": outcome_counts.get("prepaid", 0),
+        "rto_confirmations_count": outcome_counts.get("rto", 0),
+        "opt_outs_count": outcome_counts.get("opt_out", 0),
+        "human_escalations_count": outcome_counts.get("no_reply", 0) + outcome_counts.get("close_politely", 0),
+        "confirmed_deliveries_count": None,
+        "confirmed_rescued_shipments_count": None,
+        "rescued_shipments_count": None,
         "total_estimated_cost_inr": round(total_cost_inr, 6),
-        "avg_cost_per_rescued_shipment_inr": avg_cost_rescued,
-        "under_inr_10_threshold": avg_cost_rescued < 10.0,
+        "cost_per_actioned_shipment_inr": avg_cost_actioned,
+        "cost_per_confirmed_rescued_shipment_inr": None,
+        "avg_cost_per_rescued_shipment_inr": None,
+        "ai_cost_note": "Estimated Gemini API token cost per simulated actioned shipment only; excludes messaging, compute, and ops desk cost.",
+        "under_inr_10_threshold": None,
+        "inr_10_target_status": "UNVERIFIED_OFFLINE_NO_DELIVERY_OR_OPS_COST",
         "double_booking_count": double_booking_count,
     }
 

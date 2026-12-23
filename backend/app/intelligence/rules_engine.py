@@ -19,12 +19,31 @@ _DELIVERY_NEGATION_RE = re.compile(
     r"(?:"
     r"\b(?:do\s+not|don't|dont|never|cannot|can't|cant|won't|wont)\b(?:\s+\w+){0,3}\s+\b(?:send|deliver|delivery|attempt|reattempt|come|today|tomorrow|morning|afternoon|evening|\d{4}-\d{2}-\d{2})\b|"
     r"\b(?:not\s+on|no\s+delivery)\b|"
-    r"\b(?:today|tomorrow|aaj|kal|parso|morning|afternoon|evening|subah|dopahar|shaam|sham)\b[^,।;.]{0,20}\b(?:mat|na\s+(?:bhej|aana|deliver)|nahi\s+(?:bhej|aana|deliver|karna)|not)\b|"
+    r"\b(?:(?:not\s+at\s+home|not\s+available|available\s+nahi)\s+(?:today|tomorrow|kal|aaj|rahunga|rahungi|hoon|on\s+\w+)|(?:ghar\s+pe\s+nahi|ghar\s+par\s+nahi)\s+(?:rahunga|rahungi|rahoonga|hoon|milunga)|nahi\s+rahunga|nahi\s+rahungi|nahi\s+milunga|nahi\s+aa\s+paunga)\b|"
+    r"\b(?:today|tomorrow|aaj|kal|parso|morning|afternoon|evening|subah|dopahar|shaam|sham)\b[^,।;.]{0,24}\b(?:mat|na\s+(?:bhej|aana|deliver)|nahi\s+(?:bhej|aana|deliver|karna|rahunga|rahungi|milunga|hoon)|not)\b|"
     r"\b(?:mat|nahi|nahin|na)\s+(?:bhej\w*|deliver\w*|aana|aao|karna|kardo|rakhna|bhejiye)\b|"
     r"\b(?:bhej\w*|deliver\w*|delivery|aana)\s+(?:mat|nahi|nahin)\b|"
     r"(?:मत\s*(?:भेज\w*|आना|आइए|करना|करो|दीजिए)|(?:भेज\w*|डिलीवरी|आना)\s*मत)|"
-    r"(?:आज|कल|परसों|सुबह|दोपहर|शाम)[^,।;.]{0,20}(?:मत|नहीं\s*(?:भेज\w*|आना|चाहिए))|"
+    r"(?:आज|कल|परसों|सुबह|दोपहर|शाम)[^,।;.]{0,24}(?:मत|नहीं\s*(?:भेज\w*|आना|चाहिए|रहूँगा|रहूंगा|मिलूँगा))|"
+    r"(?:घर पर नहीं|उपलब्ध नहीं|வீட்டில் இல்லை|இருக்க மாட்டேன்)|"
     r"(?:அனுப்பாதீர்கள்|வராதீர்கள்|பண்ணாதீர்கள்|அனுப்ப\s*வேண்டாம்)"
+    r")",
+    re.IGNORECASE,
+)
+
+_CONTRASTIVE_DAY_CORRECTION_RE = re.compile(
+    r"(?:"
+    r"(?:\b(?:kal|aaj|today|tomorrow)\b|कल|आज|நாளை)\s*,?\s*(?:\b(?:nahi|nahin|mat|not)\b|नहीं|मत|வேண்டாம்)\s*,?\s*(?:\b(?:parso|day\s+after(?:\s+tomorrow)?|tomorrow|kal)\b|परसों|कल|நாளை மறுநாள்)"
+    r")",
+    re.IGNORECASE,
+)
+
+_NEGATED_CANCEL_RE = re.compile(
+    r"(?:"
+    r"\b(?:don't|dont|do\s+not|not|never|no)\s+(?:cancel|rto)\b|"
+    r"\b(?:cancel|rto)\s+(?:nahi|nahin|mat)\b|"
+    r"(?:कैंसिल|रद्द)\s*(?:नहीं|मत|करने\s+के\s+लिए\s+नहीं)|"
+    r"(?:ரத்து)\s*(?:செய்ய\s*)?(?:வேண்டாம்|இல்லை)"
     r")",
     re.IGNORECASE,
 )
@@ -110,11 +129,15 @@ _RTO_PHRASES = (
     "rto",
     "order hi nahi kiya",
     "maine order nahi kiya",
+    "order maine nahi kiya",
+    "maine nahi order kiya",
     "nahi chahiye",
     "wapas le jao",
     "cancel karo",
     "cancel kardo",
     "ऑर्डर नहीं किया",
+    "ऑर्डर मैंने नहीं किया",
+    "मैंने ऑर्डर नहीं किया",
     "नहीं चाहिए",
     "वापस ले जाइए",
     "रद्द कर दें",
@@ -324,12 +347,22 @@ def run_rules_engine(
     # Extract explicit intents so inline overrides inside awaiting_confirmation work cleanly.
     slot = _extract_slot(text)
     req_date, explicit_invalid_day = _extract_day_offset_or_date(text, reference_today)
-    has_negated_delivery = bool(_DELIVERY_NEGATION_RE.search(text))
+    has_contrastive_day = bool(_CONTRASTIVE_DAY_CORRECTION_RE.search(text))
+    has_negated_delivery = bool(_DELIVERY_NEGATION_RE.search(text)) and not has_contrastive_day
     has_ambiguity = bool(_AMBIGUOUS_DELIVERY_RE.search(text))
-    has_explicit_rto = bool(_EXPLICIT_RTO_VERB_RE.search(text))
-    has_rto = any(phrase in lower or phrase in text for phrase in _RTO_PHRASES)
+    has_negated_cancel = bool(_NEGATED_CANCEL_RE.search(text))
+    has_explicit_rto = bool(_EXPLICIT_RTO_VERB_RE.search(text)) and not has_negated_cancel
+    has_rto = (
+        (not has_negated_cancel)
+        and (not (has_contrastive_day and not has_explicit_rto))
+        and any(phrase in lower or phrase in text for phrase in _RTO_PHRASES)
+    )
     has_prepaid = any(phrase in lower or phrase in text for phrase in _PREPAID_PHRASES)
     has_addr_marker = any(marker in lower or marker in text for marker in _ADDRESS_MARKERS)
+
+    # Guard against negated cancellation without scheduling (e.g. "Cancel nahi karna hai").
+    if has_negated_cancel and req_date is None and slot is None:
+        return RuleMatch(intent="clarify")
 
     # Negation & ambiguity safety: check BEFORE reattempt or generic RTO triggers.
     # For example, "kal mat bhejna", "do not send tomorrow", or Tamil "நாளை அனுப்ப வேண்டாம்"
@@ -339,8 +372,13 @@ def run_rules_engine(
     ):
         return RuleMatch(intent="clarify")
 
-    # Tamil negation with a date/slot and "வேண்டாம்" without explicit cancel/return verbs -> clarify.
-    if (req_date is not None or slot is not None) and "வேண்டாம்" in text and not has_explicit_rto:
+    # Tamil negation with a date/slot and "வேண்டாம்" without explicit cancel verbs or contrastive day -> clarify.
+    if (
+        (req_date is not None or slot is not None)
+        and "வேண்டாம்" in text
+        and not has_explicit_rto
+        and not has_contrastive_day
+    ):
         return RuleMatch(intent="clarify")
 
     # Context 2: Explicit confirmation / rejection when awaiting confirmation.
@@ -349,6 +387,17 @@ def run_rules_engine(
             return RuleMatch(intent="confirm_pending")
         if norm in _NEGATIVE_EXACT and not (slot or req_date or has_rto or has_prepaid or has_addr_marker):
             return RuleMatch(intent="reject_pending")
+        if (
+            pending_action == "reattempt"
+            and isinstance(pending_payload, dict)
+            and pending_payload.get("date")
+            and slot is not None
+            and req_date is None
+        ):
+            return RuleMatch(
+                intent="reattempt",
+                payload={"date": str(pending_payload["date"]), "slot": slot},
+            )
 
     # Context 3: Awaiting only slot when date was already captured.
     if state == "awaiting_slot" and pending_payload and slot and not req_date:

@@ -252,3 +252,25 @@ def single_reminder(lang: LanguageCode) -> str:
             "ta": "நினைவூட்டல்: உங்கள் டெலிவரி நேரம் அல்லது புதிய முகவரியைப் பகிரவும், அல்லது STOP என அனுப்பவும்.",
         },
     )
+
+
+def tms_temporary_handoff(lang: LanguageCode, *, uncertain_outcome: bool = False) -> str:
+    if uncertain_outcome:
+        return _pick(
+            lang,
+            {
+                "en": "We submitted your request, but could not verify yet whether the delivery system confirmed it. Our human operations team has been notified to check and confirm with you shortly.",
+                "hi": "हमने आपका अनुरोध भेजा है, लेकिन अभी यह सत्यापित नहीं हो सका कि डिलीवरी सिस्टम ने इसे कन्फर्म किया या नहीं। हमारी मानव संचालन टीम को सूचित कर दिया गया है और वे शीघ्र आपसे पुष्टि करेंगे।",
+                "hinglish": "Humne aapki request bhej di hai, lekin abhi verify nahi ho paaya ki delivery system ne ise confirm kiya ya nahi. Humari operations team ko notify kar diya gaya hai, woh jaldi check karke confirm karegi.",
+                "ta": "உங்கள் கோரிக்கையை அனுப்பியுள்ளோம், ஆனால் டெலிவரி அமைப்பு அதை உறுதிப்படுத்தியதா என்பதை இப்போது சரிபார்க்க முடியவில்லை. எங்கள் செயல்பாட்டுக் குழுவிற்குத் தெரிவிக்கப்பட்டுள்ளது; அவர்கள் விரைவில் சரிபார்த்து உறுதிப்படுத்துவார்கள்.",
+            },
+        )
+    return _pick(
+        lang,
+        {
+            "en": "We could not complete this delivery update due to a system issue. I have escalated your request to our human operations team, who will assist you shortly.",
+            "hi": "सिस्टम में समस्या के कारण हम यह डिलीवरी अपडेट पूरा नहीं कर सके। मैंने आपका अनुरोध हमारी मानव संचालन टीम को भेज दिया है, जो शीघ्र आपकी सहायता करेगी।",
+            "hinglish": "System issue ki wajah se hum yeh delivery update complete nahi kar paaye. Maine aapki request humari operations team ko escalate kar di hai, woh jaldi help karegi.",
+            "ta": "கணினி சிக்கல் காரணமாக இந்த டெலிவரி புதுப்பிப்பை முடிக்க முடியவில்லை. உங்கள் கோரிக்கையை எங்கள் செயல்பாட்டுக் குழுவிற்கு அனுப்பியுள்ளேன்; அவர்கள் விரைவில் உதவுவார்கள்.",
+        },
+    )

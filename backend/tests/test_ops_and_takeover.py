@@ -176,11 +176,18 @@ def test_ops_metrics_filters_masking_takeover_voice_patterns_and_brands(monkeypa
         )
         db.add(conv)
         cand = PatternCandidate(
-            scrubbed_sample="kal dopahar bhej dena bhai",
-            proposed_pattern="kal dopahar bhej dena bhai",
+            scrubbed_sample="cues hinglish ask_dispatch time_afternoon",
+            proposed_pattern="cues hinglish ask_dispatch time_afternoon",
             language="hinglish",
             proposed_intent="reattempt",
-            slots_json={"date": valid_date, "slot": "afternoon"},
+            slots_json={
+                "cue_tags": ["ask_dispatch", "time_afternoon"],
+                "has_negation": False,
+                "has_uncertainty": False,
+                "allowed_states": ["awaiting_reply"],
+                "day_offset": 1,
+                "slot": "afternoon",
+            },
             status="pending_approval",
         )
         db.add(cand)
@@ -266,12 +273,15 @@ def test_ops_metrics_filters_masking_takeover_voice_patterns_and_brands(monkeypa
         assert r_brand.status_code == 200
         assert client.get("/api/ops/brands", auth=ops_auth).json()[0]["brand"] == "FabCraft"
 
-        # 7. Real SQL metrics reflect rescued shipment
+        # 7. Real SQL metrics separate actioned intents from unavailable confirmed rescues
         metrics = client.get("/api/ops/metrics", auth=ops_auth).json()
         assert metrics["total_shipments"] == 1
-        assert metrics["rescued_count"] == 1
-        assert metrics["rescued_pct"] == 100.0
-        assert metrics["under_inr_10_threshold"] is True
+        assert metrics["actioned_count"] == 1
+        assert metrics["actioned_pct"] == 100.0
+        assert metrics["confirmed_deliveries_count"] is None
+        assert metrics["rescued_count"] is None
+        assert metrics["cost_per_confirmed_rescued_shipment_inr"] is None
+        assert metrics["under_inr_10_threshold"] is None
     finally:
         set_ops_tms_transport(None)
         set_chat_tms_transport(None)

@@ -152,6 +152,7 @@ class ShipmentResponse(BaseModel):
     opted_out: bool | None = None
     reattempt_date: str | None = None
     slot: str | None = None
+    next_attempt: dict[str, Any] | None = None
     rto_reason: str | None = None
     address: dict[str, Any] | None = None
     timeline: list[dict[str, Any]] = Field(default_factory=list)

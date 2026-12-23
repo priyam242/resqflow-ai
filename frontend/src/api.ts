@@ -1,11 +1,12 @@
 import type {
-  ApprovedPatternItem,
   BrandPolicy,
   ConversationDetail,
   ConversationSummary,
   EvalSummaryResponse,
+  OpsAuthStatus,
   OpsMetrics,
-  PatternCandidateItem,
+  PatternListResponse,
+  RuntimeStatusResponse,
   VoiceCallResult,
 } from "./types";
 
@@ -77,6 +78,10 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getOpsAuthStatus: () => requestJson<OpsAuthStatus>("/api/auth/ops-status"),
+
+  getRuntimeStatus: () => requestJson<RuntimeStatusResponse>("/api/ops/runtime-status"),
+
   getMetrics: () => requestJson<OpsMetrics>("/api/ops/metrics"),
 
   listConversations: (params: Record<string, string>) => {
@@ -138,15 +143,15 @@ export const api = {
     ),
 
   listPatterns: () =>
-    requestJson<{ approved: ApprovedPatternItem[]; candidates: PatternCandidateItem[] }>(
-      "/api/ops/patterns"
-    ),
+    requestJson<PatternListResponse>("/api/ops/patterns"),
 
   createPattern: (body: {
-    pattern_text: string;
+    cue_tags: string[];
     language: string;
-    intent: string;
-    slots: Record<string, unknown>;
+    intent: "reattempt" | "prepaid" | "rto";
+    day_offset?: number;
+    slot?: "morning" | "afternoon" | "evening";
+    rto_reason?: string;
   }) =>
     requestJson("/api/ops/patterns", { method: "POST", body: JSON.stringify(body) }),
 

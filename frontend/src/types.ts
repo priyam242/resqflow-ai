@@ -1,13 +1,34 @@
+export interface OpsAuthStatus {
+  ops_auth_configured: boolean;
+  app_env: string;
+}
+
+export interface RuntimeStatusResponse {
+  app_env: string;
+  ops_auth_configured: boolean;
+  gemini_configured: boolean;
+  gemini_model: string;
+  gemini_model_source: string;
+  tms_configured: boolean;
+  tms_base_url_configured?: boolean;
+  background_worker_enabled: boolean;
+  webhook_enabled: boolean;
+  database_dialect: string;
+}
+
 export interface OpsMetrics {
   total_shipments: number;
   contacted_count: number;
   resolved_count: number;
   actioned_count: number;
   actioned_pct: number | null;
-  rescued_count: number;
-  rescued_pct: number | null;
+  scheduled_reattempts_count?: number;
+  address_updates_count?: number;
+  prepaid_conversions_count?: number;
   confirmed_deliveries_count: number | null;
   confirmed_delivery_rate_pct: number | null;
+  rescued_count: number | null;
+  rescued_pct: number | null;
   rto_count: number;
   opted_out_count: number;
   human_escalated_count: number;
@@ -15,8 +36,12 @@ export interface OpsMetrics {
   median_time_to_resolve_minutes: number | null;
   total_llm_calls: number;
   total_estimated_cost_inr: number;
+  cost_per_actioned_shipment_inr?: number | null;
   cost_per_rescued_shipment_inr: number | null;
+  cost_per_confirmed_rescued_shipment_inr?: number | null;
+  estimated_ai_cost_note?: string;
   under_inr_10_threshold: boolean | null;
+  inr_10_target_status?: string;
   gate_breakdown: Record<string, number>;
 }
 
@@ -140,6 +165,12 @@ export interface PatternCandidateItem {
   reviewed_by: string | null;
 }
 
+export interface PatternListResponse {
+  approved: ApprovedPatternItem[];
+  candidates: PatternCandidateItem[];
+  available_cue_tags?: string[];
+}
+
 export interface BrandPolicy {
   brand: string;
   tone: string;
@@ -155,11 +186,25 @@ export interface EvalSummaryResponse {
     per_action_accuracy_pct: Record<string, number>;
     per_language_accuracy_pct: Record<string, number>;
     gate_resolution_breakdown_pct: Record<string, number>;
-    rescued_shipments_count: number;
+    actioned_shipments_count?: number;
+    scheduled_reattempts_count?: number;
+    address_updates_count?: number;
+    prepaid_conversions_count?: number;
+    rto_confirmations_count?: number;
+    opt_outs_count?: number;
+    human_escalations_count?: number;
+    confirmed_deliveries_count?: number | null;
+    confirmed_rescued_shipments_count?: number | null;
+    rescued_shipments_count: number | null;
     total_estimated_cost_inr: number;
-    avg_cost_per_rescued_shipment_inr: number;
-    under_inr_10_threshold: boolean;
+    cost_per_actioned_shipment_inr?: number | null;
+    cost_per_confirmed_rescued_shipment_inr?: number | null;
+    avg_cost_per_rescued_shipment_inr: number | null;
+    under_inr_10_threshold: boolean | null;
+    inr_10_target_status?: string;
     double_booking_count: number;
+    is_simulated_offline?: boolean;
+    ai_cost_note?: string;
   } | null;
   dataset_profile: Record<string, unknown> | null;
 }
