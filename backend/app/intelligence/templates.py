@@ -242,6 +242,96 @@ def clarify_delivery(lang: LanguageCode) -> str:
     )
 
 
+def clarify_pending_confirmation(
+    action: str | None,
+    payload: dict | None,
+    lang: LanguageCode,
+) -> str:
+    """Repeat pending proposal cleanly instead of discarding context on unclear replies."""
+    data = payload or {}
+    if action == "reattempt" and data.get("date") and data.get("slot"):
+        d_str = str(data["date"])
+        slot_str = str(data["slot"])
+        return _pick(
+            lang,
+            {
+                "en": f"Would you like to confirm delivery re-attempt on {d_str} ({slot_str})? Reply 'Yes' to confirm or tell me your preferred day/slot.",
+                "hi": f"क्या आप {d_str} ({slot_str}) की डिलीवरी की पुष्टि करना चाहते हैं? कन्फर्म करने के लिए 'हाँ' लिखें या नया दिन/समय बताएं।",
+                "hinglish": f"Kya aap {d_str} ({slot_str}) ki delivery confirm karna chahte hain? Confirm karne ke liye 'Haan' likhein ya apna pasandida din/slot batayein.",
+                "ta": f"{d_str} ({slot_str}) அன்று டெலிவரியை உறுதிப்படுத்த விரும்புகிறீர்களா? உறுதிப்படுத்த 'ஆம்' என பதிலளிக்கவும் அல்லது புதிய நாள்/நேரத்தைத் தெரிவிக்கவும்.",
+            },
+        )
+    if action == "address_update" and data.get("pincode"):
+        pin_str = str(data["pincode"])
+        return _pick(
+            lang,
+            {
+                "en": f"Would you like to confirm updating your delivery address (pincode {pin_str})? Reply 'Yes' to confirm or share the updated address.",
+                "hi": f"क्या आप नए पते (पिनकोड {pin_str}) की पुष्टि करना चाहते हैं? 'हाँ' लिखकर कन्फर्म करें या सही पता भेजें।",
+                "hinglish": f"Kya aap updated address (pincode {pin_str}) confirm karna chahte hain? 'Haan' likhein ya sahi address bhejein.",
+                "ta": f"புதிய முகவரியை (பின்கோடு {pin_str}) உறுதிப்படுத்த விரும்புகிறீர்களா? 'ஆம்' என பதிலளிக்கவும் அல்லது சரியான முகவரியை அனுப்பவும்.",
+            },
+        )
+    if action == "prepaid":
+        return confirm_prepaid(lang)
+    if action == "rto":
+        return confirm_rto(lang)
+    return clarify_delivery(lang)
+
+
+def ask_new_schedule_after_rejection(lang: LanguageCode) -> str:
+    """Prompt customer for an alternate day/slot after rejecting proposed schedule."""
+    return _pick(
+        lang,
+        {
+            "en": "No problem, I have not scheduled that. Which day (today to +3 days, Mon-Sat) and slot (morning/afternoon/evening) works better for you?",
+            "hi": "कोई बात नहीं, मैंने अभी शेड्यूल नहीं किया है। कृपया बताएं किस दिन (आज से 3 दिन के भीतर, सोम-शनि) और किस समय (सुबह/दोपहर/शाम) डिलीवरी करें?",
+            "hinglish": "Koi baat nahi, abhi schedule nahi kiya hai. Aap kis din (aaj se 3 din ke andar, Mon-Sat) aur kis slot (subah/dopahar/shaam) mein chahte hain?",
+            "ta": "பரவாயில்லை, இன்னும் அட்டவணை செய்யவில்லை. எந்த நாள் (இன்று முதல் 3 நாட்களுக்குள், திங்கள்-சனி) மற்றும் நேரம் (காலை/மதியம்/மாலை) வசதியாக இருக்கும்?",
+        },
+    )
+
+
+def human_handoff_requested(lang: LanguageCode) -> str:
+    """Acknowledge explicit request to transfer conversation to human operations."""
+    return _pick(
+        lang,
+        {
+            "en": "I have transferred your conversation to our human operations desk. An agent will assist you shortly.",
+            "hi": "मैंने आपकी बातचीत हमारी मानव सहायता टीम (Operations Desk) को सौंप दी है। एक एजेंट शीघ्र आपकी सहायता करेगा।",
+            "hinglish": "Maine aapki chat humari human operations team ko transfer kar di hai. Agent jaldi aapko assist karega.",
+            "ta": "உங்கள் உரையாடலை எங்கள் மனித உதவி குழுவிற்கு மாற்றியுள்ளேன். விரைவில் ஒருவர் உதவுவார்.",
+        },
+    )
+
+
+def already_confirmed_reply(outcome: str | None, lang: LanguageCode) -> str:
+    """Truthfully confirm already-completed action when duplicate confirmation arrives."""
+    label = outcome or "delivery"
+    return _pick(
+        lang,
+        {
+            "en": f"Your {label} update is already confirmed and recorded. No duplicate action was created.",
+            "hi": f"आपका {label} अपडेट पहले ही कन्फर्म और दर्ज हो चुका है। कोई दोहराव नहीं किया गया है।",
+            "hinglish": f"Aapka {label} update pehle hi confirm aur record ho chuka hai. Koi duplicate action nahi bana.",
+            "ta": f"உங்கள் {label} கோரிக்கை ஏற்கனவே உறுதிப்படுத்தப்பட்டு பதிவு செய்யப்பட்டுள்ளது. மீண்டும் நகல் பதிவு செய்யப்படவில்லை.",
+        },
+    )
+
+
+def confirmation_in_progress(lang: LanguageCode) -> str:
+    """Inform concurrent caller that a confirmation write-back is already in progress without claiming early success."""
+    return _pick(
+        lang,
+        {
+            "en": "Your delivery confirmation is currently being processed. Please wait a moment while we finalize with the delivery system.",
+            "hi": "आपकी पुष्टि पर अभी काम चल रहा है। कृपया डिलीवरी सिस्टम से अंतिम पुष्टि होने तक प्रतीक्षा करें।",
+            "hinglish": "Aapki confirmation abhi process ho rahi hai. Please delivery system se final confirmation aane tak wait karein.",
+            "ta": "உங்கள் உறுதிப்படுத்தல் இப்போது செயலாக்கப்படுகிறது. டெலிவரி அமைப்பிலிருந்து இறுதி உறுதி வரும் வரை சற்று காத்திருக்கவும்.",
+        },
+    )
+
+
 def single_reminder(lang: LanguageCode) -> str:
     return _pick(
         lang,

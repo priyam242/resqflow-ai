@@ -9,6 +9,11 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ..schemas.tms import SlotType, validate_ist_reattempt_date
+from .confirmation import (
+    classify_confirmation_reply,
+    is_human_request,
+    normalize_confirmation_text,
+)
 
 IST_TZ = ZoneInfo("Asia/Kolkata")
 
@@ -217,8 +222,8 @@ class RuleMatch:
 
 
 def _normalize_for_match(text: str) -> str:
-    cleaned = re.sub(r"[^\w\s\u0900-\u097F\u0B80-\u0BFF]", " ", text.lower())
-    return re.sub(r"\s+", " ", cleaned).strip()
+    norm, _ = normalize_confirmation_text(text)
+    return norm
 
 
 def nearest_valid_ist_date(target: date, today_ist: date) -> date:
@@ -360,6 +365,70 @@ def run_rules_engine(
     has_prepaid = any(phrase in lower or phrase in text for phrase in _PREPAID_PHRASES)
     has_addr_marker = any(marker in lower or marker in text for marker in _ADDRESS_MARKERS)
 
+    # Context 2: Contextual confirmation / negation / correction / clarification while awaiting_confirmation.
+    # Evaluated BEFORE generic negation/ambiguity/intent rules so contextual pending state is preserved.
+    if state == "awaiting_confirmation" and pending_action:
+        decision = classify_confirmation_reply(
+            text,
+            pending_action=pending_action,
+            pending_payload=pending_payload,
+            extracted_slot=slot,
+            extracted_date=req_date,
+            has_explicit_rto=has_explicit_rto,
+            has_rto=has_rto,
+            has_prepaid=has_prepaid,
+            has_addr_marker=has_addr_marker,
+            has_negated_cancel=has_negated_cancel,
+        )
+        if decision.category == "HUMAN_REQUEST":
+            return RuleMatch(intent="human_request")
+        if decision.category == "AFFIRMATIVE":
+            return RuleMatch(intent="confirm_pending")
+        if decision.category == "NEGATIVE":
+            return RuleMatch(intent="reject_pending")
+        if decision.category == "AMBIGUOUS":
+            return RuleMatch(intent="clarify_pending")
+        if decision.category == "CORRECTION":
+            if decision.switch_intent == "address_update":
+                addr = _extract_structured_address(text, default_city)
+                if not addr["pincode"] and not re.search(r"\d", text):
+                    return RuleMatch(intent="request_new_address")
+                return RuleMatch(intent="address_update", payload=addr)
+            if decision.switch_intent == "prepaid":
+                return RuleMatch(intent="prepaid", payload={"mode": "prepaid"})
+            if decision.switch_intent == "rto":
+                return RuleMatch(intent="rto", payload={"reason": "customer_requested_return"})
+            if decision.needs_new_schedule:
+                return RuleMatch(intent="request_new_schedule")
+            if pending_action == "reattempt" and (decision.updated_slot is not None or decision.updated_date is not None):
+                base_date_str = str((pending_payload or {}).get("date") or "")
+                try:
+                    base_date = decision.updated_date or (
+                        date.fromisoformat(base_date_str)
+                        if base_date_str
+                        else nearest_valid_ist_date(reference_today + timedelta(days=1), reference_today)
+                    )
+                except ValueError:
+                    base_date = nearest_valid_ist_date(reference_today + timedelta(days=1), reference_today)
+                new_slot = decision.updated_slot or (pending_payload or {}).get("slot")
+                try:
+                    valid_date = validate_ist_reattempt_date(base_date, today_ist=reference_today)
+                    return RuleMatch(
+                        intent="reattempt",
+                        payload={"date": valid_date.isoformat(), "slot": new_slot},
+                    )
+                except ValueError as exc:
+                    suggested = nearest_valid_ist_date(base_date, reference_today)
+                    return RuleMatch(
+                        intent="reattempt",
+                        payload={"date": suggested.isoformat(), "slot": new_slot or "morning"},
+                        validation_error=str(exc) if not explicit_invalid_day else "sunday_or_out_of_range",
+                        suggested_date=suggested.isoformat(),
+                    )
+
+    if is_human_request(text):
+        return RuleMatch(intent="human_request")
+
     # Guard against negated cancellation without scheduling (e.g. "Cancel nahi karna hai").
     if has_negated_cancel and req_date is None and slot is None:
         return RuleMatch(intent="clarify")
@@ -380,24 +449,6 @@ def run_rules_engine(
         and not has_contrastive_day
     ):
         return RuleMatch(intent="clarify")
-
-    # Context 2: Explicit confirmation / rejection when awaiting confirmation.
-    if state == "awaiting_confirmation":
-        if norm in _AFFIRMATIVE_EXACT and not (slot or req_date or has_rto or has_prepaid or has_addr_marker):
-            return RuleMatch(intent="confirm_pending")
-        if norm in _NEGATIVE_EXACT and not (slot or req_date or has_rto or has_prepaid or has_addr_marker):
-            return RuleMatch(intent="reject_pending")
-        if (
-            pending_action == "reattempt"
-            and isinstance(pending_payload, dict)
-            and pending_payload.get("date")
-            and slot is not None
-            and req_date is None
-        ):
-            return RuleMatch(
-                intent="reattempt",
-                payload={"date": str(pending_payload["date"]), "slot": slot},
-            )
 
     # Context 3: Awaiting only slot when date was already captured.
     if state == "awaiting_slot" and pending_payload and slot and not req_date:

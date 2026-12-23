@@ -1,0 +1,463 @@
+"""Contextual multilingual confirmation engine and Unicode-safe text normalization."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, Literal
+
+ConfirmationCategory = Literal[
+    "AFFIRMATIVE",
+    "NEGATIVE",
+    "CORRECTION",
+    "AMBIGUOUS",
+    "UNRELATED",
+    "OPT_OUT",
+    "HUMAN_REQUEST",
+]
+
+# Spoken filler tokens safe to ignore at phrase boundaries during confirmation matching.
+_FILLER_TOKENS = {"bhai", "bhaiya", "ji", "please", "pls", "plz", "sir", "madam", "buddy", "bro", "ok", "okay"}
+
+_AFFIRMATIVE_EXACT: frozenset[str] = frozenset(
+    {
+        # English
+        "yes",
+        "yes please",
+        "yes confirm",
+        "yes confirm it",
+        "yes correct",
+        "correct",
+        "thats correct",
+        "that's correct",
+        "ok",
+        "okay",
+        "okay go ahead",
+        "ok go ahead",
+        "go ahead",
+        "go ahead with that",
+        "sure",
+        "sure do it",
+        "do it",
+        "confirm",
+        "confirmed",
+        "i confirm",
+        "yep",
+        "yeah",
+        "please proceed",
+        "proceed",
+        "sounds good",
+        "that works for me",
+        "works for me",
+        "yes schedule it",
+        "schedule it",
+        # Hinglish
+        "haan",
+        "haa",
+        "han",
+        "haan bhai",
+        "haan kar do",
+        "haan kardo",
+        "haan pakka",
+        "haan pakka kar do",
+        "haan pakka kardo",
+        "pakka kar do",
+        "pakka kardo",
+        "ji haan",
+        "ji han",
+        "ji",
+        "haan sahi hai",
+        "haan yahi sahi hai",
+        "yahi sahi hai",
+        "sahi hai",
+        "theek hai",
+        "thik hai",
+        "theek hai kar do",
+        "thik hai kar do",
+        "thik hai kardo",
+        "bilkul",
+        "ji bilkul",
+        "kar do",
+        "kardo",
+        "kar dijiye",
+        "haan confirm kar do",
+        "confirm kar do",
+        "okay bhai kar do",
+        "ok bhai kar do",
+        # Hindi (Unicode NFC)
+        "हाँ",
+        "हां",
+        "जी हाँ",
+        "जी हां",
+        "हाँ पक्का कर दो",
+        "हां पक्का कर दो",
+        "पक्का कर दो",
+        "हाँ पक्का कर दीजिए",
+        "पक्का कर दीजिए",
+        "हाँ कर दो",
+        "हां कर दो",
+        "कर दो",
+        "कर दीजिए",
+        "ठीक है",
+        "ठीक है कर दो",
+        "ठीक है कर दीजिए",
+        "जी बिल्कुल",
+        "बिल्कुल",
+        "हाँ सही है",
+        "हाँ यही सही है",
+        "यही सही है",
+        "सही है",
+        "हाँ शेड्यूल कर दीजिए",
+        "शेड्यूल कर दीजिए",
+        "हाँ कन्फर्म कर दो",
+        "कन्फर्म कर दो",
+        "हाँ कन्फर्म कर दीजिए",
+        # Tamil (Unicode NFC)
+        "ஆம்",
+        "சரி",
+        "ஆமாம்",
+        "ஆம் சரி",
+        "ஓகே",
+        "சரி செய்யுங்கள்",
+        "ஆம் உறுதி செய்கிறேன்",
+        "உறுதி செய்கிறேன்",
+        "சரி பண்ணுங்க",
+        "ஆம் செய்யுங்கள்",
+    }
+)
+
+_AFFIRMATIVE_PATTERNS = (
+    re.compile(r"^(?:yes|yeah|yep|ok|okay|sure)(?:\s+(?:please|confirm(?:\s+it)?|go\s+ahead|schedule\s+it|do\s+it|proceed))+$"),
+    re.compile(r"^(?:ji\s+)?(?:haan|haa|han)(?:\s+(?:bhai|ji|pakka|confirm|theek\s+hai|yahi\s+sahi\s+hai|kar\s+do|kardo|kar\s+dijiye))+$"),
+    re.compile(r"^(?:जी\s+)?(?:हाँ|हां|ठीक\s+है)?(?:\s*(?:पक्का|कन्फर्म|शेड्यूल|बिल्कुल|यही\s+सही))?\s*(?:कर\s*दो|कर\s*दीजिए|कर\s*दें)$"),
+    re.compile(r"^(?:ஆம்|ஆமாம்|சரி)(?:\s+(?:செய்யுங்கள்|பண்ணுங்க|உறுதி\s*செய்கிறேன்))$"),
+)
+
+_NEGATIVE_EXACT: frozenset[str] = frozenset(
+    {
+        "no",
+        "nope",
+        "wrong",
+        "no dont do it",
+        "no do not do it",
+        "dont do it",
+        "do not do it",
+        "not yet",
+        "nahi",
+        "nahin",
+        "nahi bhai",
+        "abhi nahi",
+        "mat karo",
+        "mat karna",
+        "abhi confirm mat karna",
+        "confirm mat karna",
+        "galat",
+        "नहीं",
+        "अभी नहीं",
+        "मत करना",
+        "मत करो",
+        "अभी कन्फर्म मत करो",
+        "कन्फर्म मत करो",
+        "गलत",
+        "இல்லை",
+        "வேண்டாம்",
+        "இப்போது வேண்டாம்",
+        "தவறு",
+    }
+)
+
+_STRONG_NEGATION_RE = re.compile(
+    r"(?:"
+    r"\b(?:no|nope|not|never|dont|don't|do\s+not|nahi|nahin|mat|galat)\b|"
+    r"नहीं|मत|गलत|இல்லை|வேண்டாம்|தவறு"
+    r")",
+    re.IGNORECASE,
+)
+
+_UNCERTAINTY_OR_WAIT_RE = re.compile(
+    r"(?:"
+    r"\b(?:wait|maybe|not\s+sure|unsure|confused|let\s+me\s+think|maybe\s+later|later|shayad|ruko|pakka\s+nahi(?:\s+hai)?|soch\s+ke)\b|"
+    r"रुको|शायद|पक्का\s*नहीं|अभी\s*पक्का\s*नहीं|सोच\s*(?:के|कर)|"
+    r"காத்திருங்கள்|கொஞ்சம்\s*காத்திருங்கள்|நிச்சயமில்லை"
+    r")",
+    re.IGNORECASE,
+)
+
+_CONTRASTIVE_RE = re.compile(
+    r"(?:"
+    r"\b(?:but|instead|change|meant|lekin|par|magar|pehle)\b|"
+    r"लेकिन|पर|मगर|बदल|पहले|ஆனால்|மாற்று"
+    r")",
+    re.IGNORECASE,
+)
+
+_HUMAN_REQUEST_RE = re.compile(
+    r"(?:"
+    r"\b(?:talk\s+to\s+(?:a\s+)?(?:human|agent|person|executive|representative)|human\s+agent|customer\s+care|agent\s+se\s+baat|operator\s+se\s+baat)\b|"
+    r"कस्टमर\s*केयर|एजेंट\s*से\s*बात|इंसान\s*से\s*बात|मानव\s*सहायता|"
+    r"மனித\s*உதவி|ஏஜென்ட்"
+    r")",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class ConfirmationDecision:
+    """Result of contextual confirmation classification."""
+
+    category: ConfirmationCategory
+    normalized_text: str
+    has_question_mark: bool = False
+    updated_slot: str | None = None
+    updated_date: date | None = None
+    switch_intent: str | None = None
+    needs_new_schedule: bool = False
+    reason: str = ""
+    details: dict[str, Any] = field(default_factory=dict)
+
+
+def normalize_confirmation_text(text: str) -> tuple[str, bool]:
+    """Normalize text with NFC, stripping punctuation/symbols while preserving Indic marks.
+
+    Crucially avoids treating Devanagari Danda ('।', U+0964) as a word character,
+    while preserving combining vowel signs, anusvara, chandrabindu, and virama (category M*).
+    Returns (normalized_text, has_question_mark).
+    """
+    nfc = unicodedata.normalize("NFC", text or "")
+    has_q = "?" in nfc or "？" in nfc
+    out_chars: list[str] = []
+    for ch in nfc:
+        cat = unicodedata.category(ch)
+        if cat[0] in {"L", "M", "N"}:
+            out_chars.append(ch.lower() if "A" <= ch <= "Z" else ch)
+        elif ch.isspace():
+            out_chars.append(" ")
+        else:
+            # Replace punctuation (e.g. comma, period, Devanagari Danda '।', apostrophe) cleanly.
+            # Note: drop apostrophes inside English contractions ("don't" -> "dont", "that's" -> "thats").
+            if ch in {"'", "’"}:
+                continue
+            out_chars.append(" ")
+    cleaned = re.sub(r"\s+", " ", "".join(out_chars)).strip()
+    return cleaned, has_q
+
+
+def strip_edge_fillers(norm_text: str) -> str:
+    """Remove polite filler words at phrase edges without discarding core negation or intent words."""
+    tokens = norm_text.split()
+    while len(tokens) > 1 and tokens[0] in _FILLER_TOKENS:
+        tokens = tokens[1:]
+    while len(tokens) > 1 and tokens[-1] in _FILLER_TOKENS:
+        tokens = tokens[:-1]
+    return " ".join(tokens)
+
+
+def is_human_request(text: str) -> bool:
+    """Return True if customer explicitly asks for human operator escalation."""
+    return bool(_HUMAN_REQUEST_RE.search(unicodedata.normalize("NFC", text or "")))
+
+
+def classify_confirmation_reply(
+    text: str,
+    *,
+    pending_action: str | None,
+    pending_payload: dict[str, Any] | None = None,
+    extracted_slot: str | None = None,
+    extracted_date: date | None = None,
+    has_explicit_rto: bool = False,
+    has_rto: bool = False,
+    has_prepaid: bool = False,
+    has_addr_marker: bool = False,
+    has_negated_cancel: bool = False,
+) -> ConfirmationDecision:
+    """Classify a customer reply when an action is awaiting confirmation.
+
+    Prioritizes safety (negations, uncertainty, questions, contrastive corrections)
+    before recognizing affirmative consent.
+    """
+    norm, has_q = normalize_confirmation_text(text)
+    if not norm:
+        return ConfirmationDecision(
+            category="AMBIGUOUS",
+            normalized_text=norm,
+            has_question_mark=has_q,
+            reason="empty_or_symbol_only",
+        )
+
+    if is_human_request(text):
+        return ConfirmationDecision(
+            category="HUMAN_REQUEST",
+            normalized_text=norm,
+            has_question_mark=has_q,
+            reason="explicit_human_request",
+        )
+
+    # Negated cancellation ("Don't cancel my order", "Cancel nahi karna", "कैंसिल नहीं करना"):
+    # Rejects pending RTO, or asks clarification safely for other pending actions.
+    if has_negated_cancel:
+        if pending_action == "rto":
+            return ConfirmationDecision(
+                category="NEGATIVE",
+                normalized_text=norm,
+                has_question_mark=has_q,
+                reason="negated_cancel_rejects_rto",
+            )
+        return ConfirmationDecision(
+            category="AMBIGUOUS",
+            normalized_text=norm,
+            has_question_mark=has_q,
+            reason="negated_cancel_without_rto",
+        )
+
+    # Explicit uncertainty or deferral ("wait", "ruko", "maybe later", "अभी पक्का नहीं है", "நிச்சயமில்லை").
+    if _UNCERTAINTY_OR_WAIT_RE.search(text) or _UNCERTAINTY_OR_WAIT_RE.search(norm):
+        return ConfirmationDecision(
+            category="AMBIGUOUS",
+            normalized_text=norm,
+            has_question_mark=has_q,
+            reason="uncertainty_or_wait",
+        )
+
+    # Check corrections BEFORE plain negative or affirmative!
+    # Examples: "Yes, change it to morning", "Kal nahi parso", "हाँ लेकिन सुबह करना",
+    # "Yes but not tomorrow", "Pehle address change karna hai".
+    if has_addr_marker and not pending_action == "address_update":
+        return ConfirmationDecision(
+            category="CORRECTION",
+            normalized_text=norm,
+            has_question_mark=has_q,
+            switch_intent="address_update",
+            reason="switch_to_address_update",
+        )
+
+    if has_prepaid and pending_action != "prepaid" and not _STRONG_NEGATION_RE.search(norm):
+        return ConfirmationDecision(
+            category="CORRECTION",
+            normalized_text=norm,
+            has_question_mark=has_q,
+            switch_intent="prepaid",
+            reason="switch_to_prepaid",
+        )
+
+    if (has_explicit_rto or has_rto) and pending_action != "rto" and not _STRONG_NEGATION_RE.search(norm):
+        return ConfirmationDecision(
+            category="CORRECTION",
+            normalized_text=norm,
+            has_question_mark=has_q,
+            switch_intent="rto",
+            reason="switch_to_rto",
+        )
+
+    if pending_action == "reattempt":
+        has_neg = bool(_STRONG_NEGATION_RE.search(norm))
+        has_contrast = bool(_CONTRASTIVE_RE.search(text) or _CONTRASTIVE_RE.search(norm))
+        if extracted_slot is not None or extracted_date is not None:
+            # If negative/contrastive rejects date/slot WITHOUT giving a valid replacement, require fresh schedule!
+            # Example: "Yes but not tomorrow", "Haan lekin kal nahi", "हाँ, लेकिन शाम को नहीं।", "நாளை வேண்டாம்"
+            # Wait: distinguish "No, I meant evening" (positive slot override) vs "हाँ, लेकिन शाम को नहीं।" (negated slot)!
+            if has_neg and extracted_date is None and extracted_slot is not None:
+                # Check if slot came from contrastive rejection like "shyam ko nahi" vs "No, I meant evening"
+                if re.search(
+                    r"(?:morning|afternoon|evening|subah|dopahar|shaam|sham|सुबह|दोपहर|शाम|காலை|மதியம்|மாலை)\s*(?:ko|mein|me|को|में)?\s*(?:nahi|nahin|mat|नहीं|मत|வேண்டாம்)",
+                    text,
+                    re.IGNORECASE,
+                ) or re.search(
+                    r"(?:not|no)\s+(?:in\s+(?:the\s+)?)?(?:morning|afternoon|evening)",
+                    text,
+                    re.IGNORECASE,
+                ):
+                    return ConfirmationDecision(
+                        category="CORRECTION",
+                        normalized_text=norm,
+                        has_question_mark=has_q,
+                        needs_new_schedule=True,
+                        reason="rejected_slot_needs_new_schedule",
+                    )
+            if has_neg and extracted_date is not None and re.search(
+                r"(?:(?:today|tomorrow|kal|aaj|कल|आज|நாளை)[^,।]{0,12}(?:nahi|nahin|mat|not|नहीं|मत|வேண்டாம்)|(?:not|no)\s+(?:today|tomorrow))",
+                text,
+                re.IGNORECASE,
+            ) and not re.search(
+                r"(?:parso|day\s+after|परसों|நாளை மறுநாள்)",
+                text,
+                re.IGNORECASE,
+            ):
+                return ConfirmationDecision(
+                    category="CORRECTION",
+                    normalized_text=norm,
+                    has_question_mark=has_q,
+                    needs_new_schedule=True,
+                    reason="rejected_day_needs_new_schedule",
+                )
+
+            return ConfirmationDecision(
+                category="CORRECTION",
+                normalized_text=norm,
+                has_question_mark=has_q,
+                updated_date=extracted_date,
+                updated_slot=extracted_slot,
+                reason="reattempt_slot_or_date_correction",
+            )
+
+        if has_contrast:
+            return ConfirmationDecision(
+                category="CORRECTION",
+                normalized_text=norm,
+                has_question_mark=has_q,
+                needs_new_schedule=True,
+                reason="contrastive_correction_without_slot",
+            )
+
+    # Question marks ("पक्का?", "Sure?", "OK?") MUST trigger contextual clarification, never booking.
+    if has_q:
+        return ConfirmationDecision(
+            category="AMBIGUOUS",
+            normalized_text=norm,
+            has_question_mark=True,
+            reason="question_mark_in_reply",
+        )
+
+    # Explicit negative checks (exact or containing strong negation marker).
+    if norm in _NEGATIVE_EXACT or _STRONG_NEGATION_RE.search(norm):
+        return ConfirmationDecision(
+            category="NEGATIVE",
+            normalized_text=norm,
+            has_question_mark=False,
+            reason="negative_confirmation",
+        )
+
+    # Contrastive conjunction without replacement ("हाँ लेकिन...") -> ambiguous, never confirm.
+    if _CONTRASTIVE_RE.search(text) or _CONTRASTIVE_RE.search(norm):
+        return ConfirmationDecision(
+            category="AMBIGUOUS",
+            normalized_text=norm,
+            has_question_mark=False,
+            reason="contrastive_marker_blocks_affirmative",
+        )
+
+    # Affirmative recognition (strictly gated after negation/uncertainty/question/correction).
+    core = strip_edge_fillers(norm)
+    if norm in _AFFIRMATIVE_EXACT or core in _AFFIRMATIVE_EXACT:
+        return ConfirmationDecision(
+            category="AFFIRMATIVE",
+            normalized_text=norm,
+            has_question_mark=False,
+            reason="affirmative_exact_or_filler_trimmed",
+        )
+
+    if any(rx.match(norm) or rx.match(core) for rx in _AFFIRMATIVE_PATTERNS):
+        return ConfirmationDecision(
+            category="AFFIRMATIVE",
+            normalized_text=norm,
+            has_question_mark=False,
+            reason="affirmative_pattern_match",
+        )
+
+    return ConfirmationDecision(
+        category="AMBIGUOUS",
+        normalized_text=norm,
+        has_question_mark=False,
+        reason="unmatched_reply_while_awaiting_confirmation",
+    )

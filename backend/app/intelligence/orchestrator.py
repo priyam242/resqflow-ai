@@ -32,6 +32,7 @@ from ..tms.client import (
     TmsTransientError,
 )
 from . import templates
+from .confirmation import classify_confirmation_reply
 from .language import LanguageCode, detect_language, resolve_initial_language
 from .llm_fallback import MIN_LLM_CONFIDENCE, call_gemini_fallback
 from .pattern_kb import lookup_approved_pattern, record_pattern_candidate
@@ -192,6 +193,10 @@ class ConversationOrchestrator:
         """Validate required slots and execute customer-confirmed action via idempotent TmsClient."""
         action = conversation.pending_action or ""
         payload = dict(conversation.pending_payload_json or {})
+
+        # Mark in-flight state before calling TMS so any concurrent turn never re-enters or prematurely claims success.
+        conversation.state = "processing_confirmation"
+        self.db.flush()
 
         # Step A: Deterministic slot/field validation before any TMS call.
         try:
@@ -372,6 +377,20 @@ class ConversationOrchestrator:
         customer_text: str,
     ) -> list[str]:
         """Process one customer message end-to-end and return 0 or 1 agent replies."""
+        # Serialize concurrent turns for the same conversation row on PostgreSQL and refresh stale ORM cache.
+        bind = self.db.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            locked_conv = self.db.execute(
+                select(Conversation)
+                .where(Conversation.id == conversation.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one_or_none()
+            if locked_conv is not None:
+                conversation = locked_conv
+                self.db.refresh(conversation)
+                self.db.refresh(shipment)
+
         if shipment.opted_out or conversation.resolved_outcome == "opt_out":
             return []
 
@@ -390,7 +409,7 @@ class ConversationOrchestrator:
         conversation.language = lang
         self._save_message(conversation, sender="customer", text=customer_text)
 
-        # Step 1: Deterministic Safety & Guardrail Shield (0 LLM cost).
+        # Step 1: Deterministic Safety & Guardrail Shield (0 LLM cost) takes highest priority.
         guard = check_guardrails(customer_text, lang)
         if guard is not None:
             if guard.outcome == "opt_out":
@@ -474,6 +493,53 @@ class ConversationOrchestrator:
             )
             self.db.commit()
             return [guard.reply_text]
+
+        # Duplicate or concurrent confirmation checks after acquiring lock & running Step 1 guardrails.
+        if conversation.state == "processing_confirmation":
+            reply = templates.confirmation_in_progress(lang)
+            self._save_message(
+                conversation,
+                sender="agent",
+                text=reply,
+                intent_detected="confirmation_in_progress",
+                resolution_source="rule",
+            )
+            self._add_timeline(
+                shipment,
+                event_type="concurrent_confirmation_blocked",
+                actor="safety_guardrail",
+                summary="Concurrent confirmation arrived while TMS write-back was already in progress.",
+            )
+            self.db.commit()
+            return [reply]
+
+        if conversation.state == "resolved" and conversation.resolved_outcome in {
+            "reattempt",
+            "address_update",
+            "prepaid",
+            "rto",
+        }:
+            dup_decision = classify_confirmation_reply(
+                customer_text,
+                pending_action=conversation.resolved_outcome,
+            )
+            if dup_decision.category == "AFFIRMATIVE":
+                reply = templates.already_confirmed_reply(conversation.resolved_outcome, lang)
+                self._save_message(
+                    conversation,
+                    sender="agent",
+                    text=reply,
+                    intent_detected="duplicate_confirmation_ignored",
+                    resolution_source="rule",
+                )
+                self._add_timeline(
+                    shipment,
+                    event_type="duplicate_confirmation_ignored",
+                    actor="safety_guardrail",
+                    summary=f"Duplicate confirmation safely ignored for already resolved {conversation.resolved_outcome}.",
+                )
+                self.db.commit()
+                return [reply]
 
         # Step 2: 3-Gate Adaptive Intelligence Routing.
         today_ist = self._today_ist_fn()
@@ -644,6 +710,78 @@ class ConversationOrchestrator:
                 text=reply,
                 intent_detected="reject_pending",
                 resolution_source=resolution_source,
+            )
+            self.db.commit()
+            return [reply]
+
+        if match.intent == "clarify_pending":
+            # Preserve valid pending_action & pending_payload_json instead of discarding context.
+            reply = templates.clarify_pending_confirmation(
+                conversation.pending_action,
+                conversation.pending_payload_json,
+                lang,
+            )
+            self._save_message(
+                conversation,
+                sender="agent",
+                text=reply,
+                intent_detected="clarify_pending_confirmation",
+                resolution_source=resolution_source,
+            )
+            self.db.commit()
+            return [reply]
+
+        if match.intent == "request_new_schedule":
+            conversation.pending_action = None
+            conversation.pending_payload_json = None
+            conversation.state = "awaiting_reply"
+            reply = templates.ask_new_schedule_after_rejection(lang)
+            self._save_message(
+                conversation,
+                sender="agent",
+                text=reply,
+                intent_detected="request_new_schedule",
+                resolution_source=resolution_source,
+            )
+            self.db.commit()
+            return [reply]
+
+        if match.intent == "request_new_address":
+            conversation.pending_action = "address_update"
+            conversation.pending_payload_json = None
+            conversation.state = "awaiting_reply"
+            reply = templates.initial_outreach(
+                reason_code="ADDRESS_ISSUE",
+                brand=shipment.brand,
+                cod_amount=None,
+                lang=lang,
+            )
+            self._save_message(
+                conversation,
+                sender="agent",
+                text=reply,
+                intent_detected="request_new_address",
+                resolution_source=resolution_source,
+            )
+            self.db.commit()
+            return [reply]
+
+        if match.intent == "human_request":
+            conversation.assigned_mode = "human"
+            conversation.state = "human_active"
+            reply = templates.human_handoff_requested(lang)
+            self._add_timeline(
+                shipment,
+                event_type="human_requested",
+                actor="customer",
+                summary="Customer requested human operator support.",
+            )
+            self._save_message(
+                conversation,
+                sender="agent",
+                text=reply,
+                intent_detected="human_request",
+                resolution_source="rule",
             )
             self.db.commit()
             return [reply]

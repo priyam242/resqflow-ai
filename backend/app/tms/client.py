@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import random
+import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -37,8 +38,8 @@ logger = get_safe_logger(__name__)
 
 _TRANSIENT_STATUS_CODES = {500, 502, 503, 504}
 _SHARED_RATE_LIMITER = PerKeyRateLimiter(max_requests=30, window_seconds=60.0)
-_INFLIGHT_LOCKS_GUARD = asyncio.Lock()
-_INFLIGHT_WRITE_LOCKS: dict[str, asyncio.Lock] = {}
+_INFLIGHT_LOCKS_GUARD = threading.Lock()
+_INFLIGHT_WRITE_LOCKS: dict[tuple[int, str], asyncio.Lock] = {}
 _PINCODE_CACHE_TTL_SECONDS = 300.0
 _PINCODE_CACHE_MAX_ENTRIES = 256
 _PINCODE_CACHE: dict[tuple[str, str], tuple[float, PincodeServiceabilityResponse]] = {}
@@ -408,11 +409,13 @@ class TmsClient:
         return None
 
     async def _get_logical_lock(self, logical_key: str) -> asyncio.Lock:
-        async with _INFLIGHT_LOCKS_GUARD:
-            lock = _INFLIGHT_WRITE_LOCKS.get(logical_key)
+        loop_id = id(asyncio.get_running_loop())
+        cache_key = (loop_id, logical_key)
+        with _INFLIGHT_LOCKS_GUARD:
+            lock = _INFLIGHT_WRITE_LOCKS.get(cache_key)
             if lock is None:
                 lock = asyncio.Lock()
-                _INFLIGHT_WRITE_LOCKS[logical_key] = lock
+                _INFLIGHT_WRITE_LOCKS[cache_key] = lock
             return lock
 
     def _select_idempotency_record(self, logical_key: str) -> TmsIdempotencyRecord | None:
