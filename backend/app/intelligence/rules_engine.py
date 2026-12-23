@@ -159,11 +159,14 @@ _PREPAID_PHRASES = (
     "upi",
     "payment link",
     "prepaid",
+    "prepiad",
     "link bhej",
     "ऑनलाइन भुगतान",
     "ऑनलाइन पे",
     "ஆன்லைனில் செலுத்தலாமா",
+    "ஆன்லைன",
     "ஆன்லைன்",
+    "பணம் செலுத்த",
 )
 
 _ADDRESS_MARKERS = (
@@ -177,6 +180,11 @@ _ADDRESS_MARKERS = (
     "sector",
     "road",
     "street",
+    "avenue",
+    "marg",
+    "floor",
+    "apt",
+    "apartment",
     "gali",
     "nagar",
     "colony",
@@ -244,7 +252,7 @@ def _extract_slot(text: str) -> SlotType | None:
         return "morning"
     if any(tok in lower or tok in text for tok in ("afternoon", "dopahar", "दोपहर", "மதியம்")):
         return "afternoon"
-    if any(tok in lower or tok in text for tok in ("evening", "shaam", "sham", "शाम", "மாலை")):
+    if any(tok in lower or tok in text for tok in ("evening", "evning", "evenig", "shaam", "sham", "शाम", "மாலை")):
         return "evening"
     return None
 
@@ -267,7 +275,7 @@ def _extract_day_offset_or_date(text: str, today_ist: date) -> tuple[date | None
     # Check multi-word "day after tomorrow" / "நாளை மறுநாள்" BEFORE "tomorrow" / "நாளை".
     if any(tok in lower or tok in text for tok in ("day after tomorrow", "day after", "parso", "परसों", "நாளை மறுநாள்")):
         return today_ist + timedelta(days=2), False
-    if any(tok in lower or tok in text for tok in ("tomorrow", "kal", "कल", "நாளை")):
+    if any(tok in lower or tok in text for tok in ("tomorrow", "tmrw", "tomorow", "kal", "कल", "நாளை")):
         return today_ist + timedelta(days=1), False
     if any(tok in lower or tok in text for tok in ("today", "aaj", "आज", "இன்று")):
         return today_ist, False
@@ -345,6 +353,16 @@ def run_rules_engine(
     if state == "awaiting_pincode" and pending_payload:
         pin_tokens = _PINCODE_TOKEN_RE.findall(text)
         if pin_tokens:
+            street_only_markers = (
+                "house no", "flat", "plot", "sector", "road", "street", "lane", "avenue",
+                "marg", "floor", "apt", "apartment", "gali", "nagar", "colony", "near", "landmark",
+                "ke paas", "के पास", "அருகில்",
+            )
+            has_new_street = any(m in lower or m in text for m in street_only_markers)
+            if has_new_street or not str(pending_payload.get("line1") or "").strip():
+                addr = _extract_structured_address(text, default_city)
+                addr["pincode"] = pin_tokens[-1]
+                return RuleMatch(intent="address_update", payload=addr)
             merged = dict(pending_payload)
             merged["pincode"] = pin_tokens[-1]
             return RuleMatch(intent="address_update", payload=merged)
@@ -463,7 +481,11 @@ def run_rules_engine(
     if has_prepaid:
         return RuleMatch(intent="prepaid", payload={"mode": "prepaid"})
 
-    if has_addr_marker:
+    if has_addr_marker or (
+        state in {"awaiting_reply", "awaiting_pincode"}
+        and pending_action == "address_update"
+        and (bool(_PINCODE_TOKEN_RE.search(text)) or ("," in text and bool(re.search(r"\d", text))))
+    ):
         addr = _extract_structured_address(text, default_city)
         return RuleMatch(intent="address_update", payload=addr)
 

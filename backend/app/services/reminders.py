@@ -70,6 +70,7 @@ def process_no_reply_reminders(
                     text=reminder_text,
                     intent_detected="single_reminder",
                     resolution_source="template",
+                    created_at=current_time,
                 )
             )
             db.add(

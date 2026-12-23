@@ -1,6 +1,6 @@
 # ResQFlow AI — Architecture Specification
 
-> **Pilot Pack v1.1 Contract Note:** Each sandbox `tms_api_key` receives its own copy of 2,000 NDR events with a tenant-specific AWB/NDR ID prefix and fresh attempt timestamps. `ResQFlow AI` never hardcodes sample AWBs/NDR prefixes, always scopes DB records and idempotency keys by `tms_api_key_hash`, uses targeted `GET /v1/ndr?awb={awb}` in `/api/eval/conversations`, and paginates `GET /v1/ndr` up to `next_page is None` for full 2,000-event ingestion. Render cloud production deployment remains **unverified** until Phase 4 deploy. Scheduled reattempts/actions represent customer-confirmed intents, **not** confirmed deliveries (`confirmed_deliveries_count` and `cost_per_confirmed_rescued_shipment_inr` remain `null` until downstream delivery confirmation exists). See `README.md` for known security, privacy, scheduling, and concurrency limitations.
+> **Pilot Pack v1.1 & Live Status Note:** Each sandbox `tms_api_key` receives its own copy of 2,000 NDR events with a tenant-specific AWB/NDR ID prefix and fresh attempt timestamps. `ResQFlow AI` never hardcodes sample AWBs/NDR prefixes, always scopes DB records and idempotency keys by `tms_api_key_hash`, uses targeted `GET /v1/ndr?awb={awb}` in `/api/eval/conversations`, and paginates `GET /v1/ndr` up to `next_page is None`. Live Render production (`https://resqflow-ai-hk99.onrender.com`) runs Neon PostgreSQL (`postgresql+psycopg`). Scheduled reattempts/actions represent customer-confirmed intents, **not** confirmed physical deliveries (`confirmed_deliveries_count` and `cost_per_confirmed_rescued_shipment_inr` remain `null` until downstream delivery confirmation exists). See `README.md` for security, scheduling, and concurrency boundaries.
 
 ## 1. Adaptive Intelligence Pipeline (Implemented)
 
@@ -24,7 +24,26 @@ flowchart TD
     TMS --> DB["PostgreSQL / SQLite (SQLAlchemy 2)"]
 ```
 
-## 2. Implemented vs. Planned Components
+## 2. Conversation State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> awaiting_reply: Initial multilingual outreach sent
+    awaiting_reply --> awaiting_pincode: Address update missing/invalid pincode
+    awaiting_pincode --> awaiting_confirmation: Valid serviceable 6-digit pincode captured
+    awaiting_reply --> awaiting_slot: Valid IST date extracted, slot missing
+    awaiting_slot --> awaiting_confirmation: Valid slot captured
+    awaiting_reply --> awaiting_confirmation: Valid reattempt / address / prepaid / rto matched
+    awaiting_confirmation --> resolved: Explicit consent + TMS write succeeded / reconciled
+    awaiting_confirmation --> awaiting_reply: Negative / mind-change / new option requested
+    awaiting_confirmation --> human_active: Transient or permanent TMS error (safe escalation)
+    awaiting_reply --> human_active: Human requested or abuse detected (escalated_abuse)
+    awaiting_reply --> escalated_no_reply: 1 reminder sent + timeout (resolved_outcome=no_reply)
+    awaiting_reply --> resolved: STOP received (local opt_out immediate; TMS retried if down)
+    awaiting_confirmation --> resolved: STOP received (overrides pending action)
+```
+
+## 3. Implemented Components & Ownership
 
 | Component | Path | Status | Responsibility |
 | :--- | :--- | :--- | :--- |
@@ -42,7 +61,7 @@ flowchart TD
 | Ops API & Frontend Console | `backend/app/api/ops_routes.py`, `chat_routes.py`, `frontend/` | **Implemented (Phase 4)** | Real SQL metrics, masked queue, Human Takeover, Voice IVR fallback, live sandbox bootstrapper, Pattern KB & Brand UI, single-origin static SPA serving |
 | Cloud Deployment | `render.yaml`, `scripts/render_build.sh`, `backend/app/database.py` | **Implemented (Local Config)** | Render single-origin blueprint, LF build script, Neon PostgreSQL direct & pooled (`prepare_threshold=None` & SSL) readiness |
 
-## 3. Runtime Data Flow, Polling & Reminder Lifecycle
+## 4. Runtime Data Flow, Polling & Reminder Lifecycle
 1. **NDR Ingestion & Outreach:** Manual sandbox bootstrap (`POST /api/ops/sandbox/bootstrap`), `/api/eval/conversations` (`GET /v1/ndr?awb=...`), or scheduled background polling (`run_maintenance_cycle` -> `poll_and_reconcile_ndrs(..., auto_outreach=True)` when `BACKGROUND_WORKER_ENABLED=true`) ingests NDRs and sends at most **1** initial localized outreach message per non-opted-out shipment (repeated polls never spawn duplicate conversations).
 2. **Reminder & Escalation Lifecycle (`services/reminders.py`):** After `REMINDER_DELAY_MINUTES` (default `60`) of inactivity with no customer reply, STOP, RTO, or human takeover, `process_no_reply_reminders()` sends **at most 1 polite reminder** (`reminder_sent=True`). A second inactivity window with no reply escalates cleanly to `state="escalated_no_reply"`, `assigned_mode="human"`, `resolved_outcome="no_reply"`, leaving `resolved_at=None`.
 3. **Adaptive 3-Gate Message Processing:**
@@ -55,12 +74,12 @@ flowchart TD
    - `TmsPermanentError` (4xx) escalates to `human_active` without resolving the thread and informs the customer of a system issue.
    - `TmsTransientError` (exhausted retries/timeouts with no verified `GET` reconciliation) leaves `TmsIdempotencyRecord.status == "pending"`, preserves `pending_action`, records an `*_tms_outcome_unknown` timeline event, escalates to `human_active`, and truthfully tells the customer the write outcome could not be verified yet.
 
-## 4. Safe Pattern Learning Loop (Human-in-the-Loop)
+## 5. Safe Pattern Learning Loop (Human-in-the-Loop)
 `Unknown cue-bearing message -> Cue-only Gemini extraction -> Python validation & relative-slot extraction -> Generalized PII-free PatternCandidate (status="pending_approval") -> Explicit Human Approval/Rejection in Ops Console -> Active ApprovedPattern KB`
 - Candidates are **never** auto-approved or used before approval. Only `pending_approval` candidates can be approved or rejected (`HTTP 409` otherwise).
 - Direct pattern creation (`POST /api/ops/patterns` and the Ops UI form) accepts only allowlisted `cue_tags`, `language`, `intent`, and relative slots (`day_offset` 0..3 + `slot` for reattempt), rejecting raw customer text and incomplete slots with `HTTP 422`. Regex scrubbing is defense-in-depth and does not guarantee removal of all unstructured PII, which is why raw text entry is disallowed.
 
-## 5. Implemented Database Entities (ORM Tables in `backend/app/models/`)
+## 6. Implemented Database Entities (ORM Tables in `backend/app/models/`)
 - `shipments`: Tenant-scoped (`UniqueConstraint("tms_api_key_hash", "awb")`), `ndr_id`, `payment_mode`, `reason_code`, `preferred_language`, `status`, `opted_out`.
 - `conversations`: `id`, `shipment_id`, `awb`, `tms_api_key_hash`, `state`, `assigned_mode`, `pending_action`, `pending_payload_json`, `resolved_outcome`, `reminder_sent`, `encrypted_tms_key`, `llm_calls_count`, `estimated_cost_inr`, `resolved_at`.
 - `messages`: `id`, `conversation_id`, `sender`, `text`, `intent_detected`, `resolution_source`.
@@ -69,21 +88,21 @@ flowchart TD
 - `approved_patterns` & `pattern_candidates`: Cue-only signatures and `CuePatternSpec` JSON; `status` (`pending_approval` | `approved` | `rejected`), `reviewed_by`, `usage_count`.
 - `brand_configs`: Per-brand `tone`, `allowed_actions_json`, `languages_json`.
 
-## 6. Separation of Python Deterministic Ownership vs. External AI
+## 7. Separation of Python Deterministic Ownership vs. External AI
 - **Python Deterministically Owns:** `Asia/Kolkata` date calculations (`today` to `+3 days`, Sundays prohibited), pincode validation, structured local address collection, explicit customer confirmation state machine, `STOP` opt-out, API retries/backoff, `Idempotency-Key` persistence, approved cue-pattern lookup, template responses, and all TMS writes.
 - **External AI (Gemini) Only Handles:** Disambiguating allowlisted cue tags + context/polarity metadata into `ExtractedIntentSchema` JSON. It never sees raw customer messages/PII and never executes TMS writes.
 
-## 7. Rate Limits, Retries, and Idempotency Strategy
+## 8. Rate Limits, Retries, and Idempotency Strategy
 - **Explicit Configuration:** `TMS_BASE_URL` and Bearer token must be explicitly configured; `/api/eval/*`, `/api/ops/*`, and `/api/chat/*` fail closed (`HTTP 503`) with zero outbound calls when `TMS_BASE_URL` is blank.
 - **Rate Limiter:** Process-local cap at **30 requests/minute per API key** (`rate_limiter.py`); multi-worker coordination is not shared across separate OS processes.
 - **HTTP 429 & Transient 5xx/Timeouts:** Respect `Retry-After` on 429; check `GET /v1/shipments/{awb}` reconciliation on timeout/5xx before retrying. Ambiguous/mismatched `GET` responses remain unknown (never claimed applied or definitively unapplied) and retry up to `max_attempts=4` using the persisted `Idempotency-Key`. Server-side deduplication across real dropped responses on live TMS and `SELECT ... FOR UPDATE` concurrency under live PostgreSQL remain **unverified** (mocked/SQLite tests only verify in-process `asyncio.Lock` and SQLite state transitions).
 
-## 8. Privacy and Safety Design
+## 9. Privacy and Safety Design
 - Never send customer phone numbers, raw street addresses, names, or free-form customer text to external LLMs; mask PII in API responses and logs.
 - Never promise refunds, discounts, or free delivery; never invent payment links (TMS owns payment links).
 - Maximum 1 automated reminder before human escalation (`process_no_reply_reminders`); polite close without TMS writes on abuse; redirect off-topic queries.
 
-## 9. Evaluation API Contracts (Implemented — Gated by `EVAL_ENABLED`)
+## 10. Evaluation API Contracts (Implemented — Gated by `EVAL_ENABLED`)
 Mounted in `backend/app/api/eval_routes.py` (`HTTP 404` when `EVAL_ENABLED=false`; `HTTP 503` when `TMS_BASE_URL` is blank):
 
 ### `POST /api/eval/conversations`
@@ -116,7 +135,7 @@ Mounted in `backend/app/api/eval_routes.py` (`HTTP 404` when `EVAL_ENABLED=false
   }
   ```
 
-## 10. Deployment Trade-Offs & Scaling Limitations
+## 11. Deployment Trade-Offs & Scaling Limitations
 - **Render Single-Origin (Preferred):** FastAPI serves compiled React (`frontend/dist`) alongside `/api/*`, eliminating production CORS complexity and simplifying single-service deployment. Trade-off: frontend and backend deploy as one unit.
 - **Neon PostgreSQL:** Managed serverless PostgreSQL (direct and pooled PgBouncer URLs) without requiring Docker for local SQLite development.
 - **Scaling & Operational Limitations:**

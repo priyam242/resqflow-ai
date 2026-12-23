@@ -1,58 +1,36 @@
-# ResQFlow AI — Discovery & Pilot Problem Framing
+# ResQFlow AI — Discovery & Two-Page Pilot Plan
 
-## 1. Problem Statement
-Approximately 18% of Cash-on-Delivery (COD) shipments fail on the first delivery attempt across 2,000 D2C brands, leading to a 31% pilot Return-to-Origin (RTO) rate. Each RTO costs INR 150–200 in reverse logistics and lost margin. A 40-person operations desk manually calls customers after Non-Delivery Reports (NDRs) and reaches only about 35% of recipients, leaving recoverable shipments unresolved.
+## 1. Business Problem & Users
+Approximately 18% of Cash-on-Delivery (COD) orders across 2,000 D2C brands fail first-attempt delivery (Non-Delivery Reports / NDRs), driving a 31% pilot Return-to-Origin (RTO) baseline and INR 150–200 two-way freight loss per RTO.
 
-## 2. Users
-- **COD Customers:** Recipients needing simple reattempt scheduling, address clarification, or cancellation in English, Hindi, Hinglish, or Tamil.
-- **Operations Desk Agents:** 40-person team handling escalations, manual takeovers, and edge-case deliveries.
-- **Operations / Logistics Managers:** Stakeholders tracking RTO reduction, outreach latency, reattempt success, and cost per rescued shipment.
+- **COD Customers:** Recipients resolving missed deliveries in English, Devanagari Hindi, Hinglish, or Tamil.
+- **Operations Desk Agents (40-person team):** Desk agents reviewing escalations, human takeovers, and cue pattern approvals.
+- **Logistics / Ops Leads:** Decision-makers tracking RTO reduction, outreach latency, and AI cost per rescued shipment.
 
-## 3. Current Workflow
-1. Courier marks COD shipment as failed (NDR event).
-2. NDR enters the operations queue.
-3. Operations staff manually call customers during desk hours.
-4. ~35% of customers are reached; unreached or delayed shipments expire into RTO (31% pilot baseline).
+## 2. Current Manual Process vs. ResQFlow Flow
+**Current:** Courier flags NDR → spreadsheet queue → manual phone calls during desk hours (~35% reach rate; late callbacks expire to RTO).  
+**ResQFlow:** Paginated TMS polling/eval ingestion → automated multilingual chat outreach → deterministic Python guardrails & rules (`Gate 1`) + human-approved cue KB (`Gate 2`) + allowlisted cue-only Gemini fallback (`Gate 3`) → explicit customer consent → idempotent TMS write-back (`Idempotency-Key` + `GET` reconciliation) → single reminder + clean human escalation.
 
-## 4. Proposed Workflow
-1. ResQFlow AI ingests NDR events from the Transportation Management System (TMS) via polling/webhooks.
-2. Within 30 minutes, the system initiates a multilingual WhatsApp-style conversation (English, Hindi, Hinglish, Tamil).
-3. Deterministic consent, safety, and date-slot rules validate inputs; an external LLM is invoked only for unfamiliar or ambiguous messages, returning Pydantic-validated structured intent.
-4. Only after explicit customer confirmation does deterministic backend code execute idempotent TMS updates (respecting `Asia/Kolkata` today-to-+3-days, non-Sunday, and morning/afternoon/evening rules).
-5. Unresolved, abusive, opted-out (`STOP`), or post-reminder cases escalate cleanly to the operations console for human takeover.
+## 3. Defined Scope & Exclusions
+**In Scope:** Automated multilingual NDR recovery (reattempt scheduling, address + pincode verification, COD-to-prepaid link trigger, confirmed RTO), consent-first TMS sync, Operations Console with Human Takeover & simulated IVR script fallback, and automated `/api/eval/*` judge endpoints.  
+**Exclusions:** Unconfirmed TMS mutations, AI-generated payment links, discount/refund/free-delivery promises, Sunday reattempts, vector DBs, local heavy LLMs, real telephony voice dialing, and forwarding customer PII (names, numbers, street addresses, or free-form chat) to external LLMs.
 
-## 5. Pilot Goals and Measurable Metrics
-| Metric | Baseline / Threshold | Pilot Target |
-| :--- | :--- | :--- |
-| Pilot RTO rate | 31% baseline | Below 24% within 4 weeks |
-| Initial customer outreach | Manual queue | Within 30 minutes of NDR |
-| Median resolution time | Multi-hour manual | Under 2 hours |
-| Reattempt success rate | — | Above 70% |
-| Cost per rescued shipment | INR 10 threshold | Tracked against INR 150–200 RTO cost |
+## 4. Success Metrics & Measurement Honesty
+| Metric | Current Baseline | Pilot Target | Honest Measurement Boundary |
+| :--- | :--- | :--- | :--- |
+| RTO Rate | 31% | < 24% in 4 weeks | Measured across live downstream delivery outcomes |
+| Initial Outreach | Manual desk lag | < 30 min from NDR | Requires active polling worker or webhook delivery |
+| Median Resolution | Multi-hour manual | < 2 hours | Measured from outreach start to `resolved_at` |
+| Reattempt Success | ~35% reach rate | > 70% | Reattempt scheduled is intermediate, **not** physical delivery |
+| Cost / Rescued | N/A | < INR 10 vs INR 150–200 RTO | Requires confirmed delivered count (`N/A` until carrier feed exists) |
 
-## 6. Scope and Non-Scope
-**In Scope (Full Pilot):** Automated multilingual outreach, deterministic state machine + constrained LLM intent parsing, confirmed TMS shipment updates, operations console with human takeover, and gated evaluation endpoints.
-**Out of Scope:** Unconfirmed shipment writes, AI-generated payment links (TMS owns payment links), promises of refunds/discounts/free delivery, Sunday reattempts, vector databases, heavy local LLMs, and sending customer PII (phone numbers or addresses) to external LLMs.
+## 5. Key Risks & Mitigations
+- **Duplicate Bookings / Slow TMS 500s:** Persist UUID `Idempotency-Key` per tenant-action fingerprint; check `GET /v1/shipments/{awb}` before retrying (`RateLimiter`: 30 req/min/key).
+- **LLM Hallucination or Data Leakage:** Send strictly 6 allowlisted cue tags (`0` PII/history); validate JSON via Pydantic v2; require explicit customer consent in Python before any TMS POST.
+- **Compliance & Fatigue:** `STOP` persists locally first (even if TMS fails), stops all future outreach/reminders, and limits nudges to 1 polite reminder before human escalation.
 
-## 7. Assumptions
-- TMS sandbox APIs remain reachable via Bearer authentication within 30 requests/minute per API key.
-- Customer phone numbers and preferred language metadata are available on NDR records when present.
-- Delivery hubs operate Monday–Saturday in `Asia/Kolkata` across morning, afternoon, and evening slots.
-
-## 8. Risks and Mitigations
-- **Dropped Webhooks / Lost Write Responses:** Poll TMS for reconciliation and persist a single `Idempotency-Key` per logical action across retries.
-- **Rate Limiting (HTTP 429) & Transient Errors:** Honor `Retry-After` headers and apply bounded exponential backoff.
-- **LLM Hallucination or Unsafe Writes:** Keep AI strictly read/interpret-only with Pydantic validation; enforce deterministic confirmation gates before any TMS write.
-- **PII Exposure or Customer Fatigue:** Mask PII in logs, strip phone/address before LLM calls, enforce `STOP` opt-out, and cap automated reminders at one before human escalation.
-
-## 9. Reattempt Scheduled vs. Actual Delivery
-Scheduling a reattempt via TMS is an **intermediate action**, not a rescued shipment. A shipment is counted as **rescued** only when downstream TMS reconciliation confirms final successful COD delivery (not merely `reattempt_scheduled`), because customers may still be unavailable or refuse COD on the reattempt.
-
-## 10. Cost-Per-Rescued-Shipment Measurement
-$$\text{Cost per Rescued Shipment} = \frac{\text{LLM API Cost} + \text{Messaging Cost} + \text{Compute / Ops Escalation Cost}}{\text{Confirmed Delivered Rescued Shipments}}$$
-Operations evaluates this metric against the **INR 10** threshold (versus INR 150–200 RTO loss per failed shipment).
-
-## 11. Measurement Limitations
-- **Measurement Status:** Local offline evaluation runs against simulated TMS and SQLite; live Neon PostgreSQL persistence, live TMS writes, and empirical delivery recovery rates remain unverified until production rollout.
-- **Attribution Window:** Final delivery confirmation lags reattempt scheduling by 1–3+ days.
-- **Missing Metadata:** Missing language preferences or unreachable numbers constrain automated contact rates independently of conversation quality.
+## 6. Week-One Rollout Plan (Days 1–5)
+- **Days 1–2 (Foundation & Integration):** Provision Neon PostgreSQL, configure `TMS_BASE_URL` and per-tenant isolation, validate paginated `GET /v1/ndr` ingestion, pincode checks, and idempotent TMS write-back reconciliation against the official sandbox.
+- **Day 3 (Multilingual Rules & Safety):** Deploy `en`/`hi`/`hinglish`/`ta` rules, contextual negation/ambiguity confirmation engine, allowlisted Gate 3 Gemini fallback, and 1-reminder -> ops escalation worker.
+- **Day 4 (Ops Console & Guardrails):** Roll out authenticated Global-Admin UI for human takeover, cue pattern review/approval (`Gate 2`), and brand tone/action rules without auto-activating unreviewed AI rules.
+- **Day 5 (Shadow Audit & Controlled Launch):** Enable automated judge endpoints (`EVAL_ENABLED=true`), run sandbox readback & DB reconciliation checks across all 4 languages, document worker/sandbox boundaries, and begin shadow monitoring with human desk review enabled.
