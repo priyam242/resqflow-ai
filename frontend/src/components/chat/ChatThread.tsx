@@ -572,6 +572,15 @@ const DecisionExplanationBox: React.FC<{
       value: [explanation.validated_date, explanation.validated_slot].filter(Boolean).join(" · "),
     });
   }
+  if (explanation.proposal_version !== undefined && explanation.proposal_version !== null && explanation.proposal_version > 0) {
+    rows.push({ label: "Proposal version", value: `v${explanation.proposal_version}` });
+  }
+  if (explanation.missing_information && explanation.missing_information.length > 0) {
+    rows.push({ label: "Missing fields", value: explanation.missing_information.join(", ") });
+  }
+  if (explanation.safety_validation) {
+    rows.push({ label: "Safety validation", value: explanation.safety_validation.replace(/_/g, " ") });
+  }
   if (explanation.pincode_validation && explanation.pincode_validation !== "not_applicable") {
     rows.push({ label: "Pincode validation", value: explanation.pincode_validation.replace(/_/g, " ") });
   }

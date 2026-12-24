@@ -95,6 +95,9 @@ export interface DecisionExplanation {
   confirmation_status?: string | null;
   validated_date?: string | null;
   validated_slot?: string | null;
+  proposal_version?: number | null;
+  missing_information?: string[] | null;
+  safety_validation?: string | null;
   pincode_validation?: string | null;
   serviceability_result?: string | null;
   brand_policy_restriction?: string | null;
@@ -102,6 +105,14 @@ export interface DecisionExplanation {
   tms_sync_result?: string | null;
   duplicate_protection?: string | null;
   estimated_cost_inr?: number | null;
+}
+
+export interface DemoSessionSnapshot {
+  session_id: string;
+  engine_mode: string;
+  conversations: ConversationSummary[];
+  details: Record<string, ConversationDetail>;
+  metrics: OpsMetrics;
 }
 
 export interface ChatMessage {

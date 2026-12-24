@@ -2,6 +2,7 @@ import type {
   BrandPolicy,
   ConversationDetail,
   ConversationSummary,
+  DemoSessionSnapshot,
   EvalSummaryResponse,
   IntegrationsHealthResponse,
   OpsAuthStatus,
@@ -273,6 +274,13 @@ async function requestJson<T>(
   return runRequest();
 }
 
+function requestPublicJson<T>(
+  url: string,
+  init?: RequestInit & { timeoutMs?: number }
+): Promise<T> {
+  return requestJson<T>(url, init);
+}
+
 export const api = {
   getOpsAuthStatus: (signal?: AbortSignal) =>
     requestJson<OpsAuthStatus>("/api/auth/ops-status", { signal }),
@@ -372,4 +380,58 @@ export const api = {
     }),
 
   getEvalSummary: () => requestJson<EvalSummaryResponse>("/api/ops/eval-summary"),
+
+  createDemoSession: () =>
+    requestPublicJson<DemoSessionSnapshot>("/api/demo/sessions", { method: "POST" }),
+
+  getDemoSession: (sessionId: string) =>
+    requestPublicJson<DemoSessionSnapshot>(`/api/demo/sessions/${encodeURIComponent(sessionId)}`),
+
+  resetDemoSession: (sessionId: string) =>
+    requestPublicJson<DemoSessionSnapshot>(
+      `/api/demo/sessions/${encodeURIComponent(sessionId)}/reset`,
+      { method: "POST" }
+    ),
+
+  sendDemoCustomerReply: (sessionId: string, conversationId: string, text: string, eventId?: string) =>
+    requestPublicJson<{ snapshot: DemoSessionSnapshot; replies: string[]; decision_intent?: string }>(
+      `/api/demo/sessions/${encodeURIComponent(sessionId)}/messages`,
+      {
+        method: "POST",
+        body: JSON.stringify({ conversation_id: conversationId, text, event_id: eventId || null }),
+      }
+    ),
+
+  demoTakeover: (sessionId: string, conversationId: string) =>
+    requestPublicJson<DemoSessionSnapshot>(
+      `/api/demo/sessions/${encodeURIComponent(sessionId)}/conversations/${encodeURIComponent(conversationId)}/takeover`,
+      { method: "POST" }
+    ),
+
+  demoRelease: (sessionId: string, conversationId: string) =>
+    requestPublicJson<DemoSessionSnapshot>(
+      `/api/demo/sessions/${encodeURIComponent(sessionId)}/conversations/${encodeURIComponent(conversationId)}/release`,
+      { method: "POST" }
+    ),
+
+  demoOperatorMessage: (
+    sessionId: string,
+    conversationId: string,
+    text: string,
+    action?: string,
+    actionPayload?: Record<string, unknown>
+  ) =>
+    requestPublicJson<DemoSessionSnapshot>(
+      `/api/demo/sessions/${encodeURIComponent(sessionId)}/conversations/${encodeURIComponent(conversationId)}/operator-message`,
+      {
+        method: "POST",
+        body: JSON.stringify({ text, action: action || null, action_payload: actionPayload || null }),
+      }
+    ),
+
+  demoVoiceCall: (sessionId: string, conversationId: string) =>
+    requestPublicJson<VoiceCallResult>(
+      `/api/demo/sessions/${encodeURIComponent(sessionId)}/conversations/${encodeURIComponent(conversationId)}/voice-call`,
+      { method: "POST" }
+    ),
 };

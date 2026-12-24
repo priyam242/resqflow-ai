@@ -34,13 +34,10 @@ import {
   DEMO_INTEGRATIONS_HEALTH,
   DEMO_RUNTIME_STATUS,
   INITIAL_DEMO_BRANDS,
-  INITIAL_DEMO_DETAILS,
   INITIAL_DEMO_PATTERNS,
-  INITIAL_DEMO_SUMMARIES,
-  computeDemoMetrics,
 } from "./data/demoData";
 import { getIstDatePlusDays } from "./utils/labels";
-import { simulateDemoCustomerTurn, type DemoPendingPayload } from "./utils/demoEngine";
+import type { DemoSessionSnapshot } from "./types";
 
 const DEFAULT_CUE_TAGS = [
   "ask_dispatch",
@@ -69,21 +66,17 @@ const GLOBAL_ADMIN_SCOPE_NOTICE =
   "Global-Admin Operations Console (single operator view across ingested tenants).";
 const ACTIONED_KPI_TITLE = "Actioned / Scheduled";
 
+const DEMO_SESSION_STORAGE_KEY = "resqflow_demo_session_id";
+
 export default function App() {
   const { preference, setPreference } = useTheme();
   const [activePage, setActivePage] = useState<NavSection>("overview");
 
   const [authState, setAuthState] = useState<LoginAuthState>("checking");
   const [demoMode, setDemoMode] = useState(false);
-  const [demoSummaries, setDemoSummaries] = useState<ConversationSummary[]>(() =>
-    structuredClone(INITIAL_DEMO_SUMMARIES)
-  );
-  const [demoDetails, setDemoDetails] = useState<Record<string, ConversationDetail>>(() =>
-    structuredClone(INITIAL_DEMO_DETAILS)
-  );
-  const [demoPendingMap, setDemoPendingMap] = useState<Record<string, DemoPendingPayload | null>>(() => ({
-    "demo-hi-1": { date: getIstDatePlusDays(1), slot: "evening" },
-  }));
+  const [demoSessionId, setDemoSessionId] = useState<string | null>(null);
+  const [demoSummaries, setDemoSummaries] = useState<ConversationSummary[]>([]);
+  const [demoDetails, setDemoDetails] = useState<Record<string, ConversationDetail>>({});
   const [authStatusMeta, setAuthStatusMeta] = useState<OpsAuthStatus | null>(null);
   const [authDetail, setAuthDetail] = useState<string | null>(null);
   const [loginUser, setLoginUser] = useState("");
@@ -233,6 +226,37 @@ export default function App() {
     [demoMode, demoSummaries, filterDemoList]
   );
 
+  const applyDemoSnapshot = useCallback(
+    (snap: DemoSessionSnapshot, preferredSelectedId?: string | null) => {
+      setDemoSessionId(snap.session_id);
+      try {
+        window.sessionStorage.setItem(DEMO_SESSION_STORAGE_KEY, snap.session_id);
+      } catch {
+        // ignore storage restrictions
+      }
+      setDemoSummaries(snap.conversations);
+      setDemoDetails(snap.details);
+      setMetrics(snap.metrics);
+      setAllConversations(snap.conversations);
+      const filteredList = filterDemoList(snap.conversations);
+      setConversations(filteredList);
+      setSelectedId((prev) => {
+        const target = preferredSelectedId ?? prev;
+        if (target && snap.details[target]) {
+          setDetail(snap.details[target]);
+          return target;
+        }
+        const firstId = filteredList[0]?.id ?? snap.conversations[0]?.id ?? null;
+        setDetail(firstId ? snap.details[firstId] ?? null : null);
+        return firstId;
+      });
+      setLastRefreshedAt(
+        new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      );
+    },
+    [filterDemoList]
+  );
+
   const loadOpsData = useCallback(
     async (fromLoginSubmit = false, bypassDemo = false) => {
       if (demoMode && !bypassDemo) {
@@ -241,7 +265,6 @@ export default function App() {
         setAuthDetail(null);
         setRuntimeStatus(DEMO_RUNTIME_STATUS);
         setIntegrationsHealth(DEMO_INTEGRATIONS_HEALTH);
-        setMetrics(computeDemoMetrics(demoSummaries));
         setConversations(filteredList);
         setAllConversations(demoSummaries);
         setSelectedId((prev) => {
@@ -469,78 +492,100 @@ export default function App() {
     setBusy(false);
   };
 
-  const initDemoPendingState = (): Record<string, DemoPendingPayload | null> => ({
-    "demo-hi-1": { date: getIstDatePlusDays(1), slot: "evening" },
-  });
-
-  const handleEnterDemo = () => {
+  const handleEnterDemo = async () => {
     clearOpsCredentials();
-    const freshSummaries = structuredClone(INITIAL_DEMO_SUMMARIES);
-    const freshDetails = structuredClone(INITIAL_DEMO_DETAILS);
-    setDemoSummaries(freshSummaries);
-    setDemoDetails(freshDetails);
-    setDemoPendingMap(initDemoPendingState());
-    setDemoMode(true);
-    setAuthState("authenticated");
-    setAuthStatusMeta({
-      ops_auth_configured: true,
-      app_env: "isolated_demo",
-    });
-    setAuthDetail(null);
-    setRuntimeStatus(DEMO_RUNTIME_STATUS);
-    setIntegrationsHealth(DEMO_INTEGRATIONS_HEALTH);
-    setMetrics(computeDemoMetrics(freshSummaries));
-    setAllConversations(freshSummaries);
-    setConversations(freshSummaries);
-    const firstId = freshSummaries[0]?.id ?? null;
-    setSelectedId(firstId);
-    setDetail(firstId ? structuredClone(freshDetails[firstId]) : null);
-    setPatterns(structuredClone(INITIAL_DEMO_PATTERNS));
-    setBrands(structuredClone(INITIAL_DEMO_BRANDS));
-    setEvalSummary(structuredClone(DEMO_EVAL_SUMMARY));
-    setEvalError(null);
-    setActivePage("overview");
-    setSearch("");
-    setStatusFilter("");
-    setReasonFilter("");
-    setLangFilter("");
-    setModeFilter("");
-    setBanner(
-      "Entered isolated Sandbox Demo Mode. All metrics and actions use synthetic browser data with zero live API or DB writes."
-    );
+    setBusy(true);
     setErrorMsg(null);
-    setLastRefreshedAt(
-      new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    );
+    try {
+      let existingSid: string | null = null;
+      try {
+        existingSid = window.sessionStorage.getItem(DEMO_SESSION_STORAGE_KEY);
+      } catch {
+        existingSid = null;
+      }
+      let snap: DemoSessionSnapshot;
+      if (existingSid) {
+        try {
+          snap = await api.getDemoSession(existingSid);
+        } catch {
+          snap = await api.createDemoSession();
+        }
+      } else {
+        snap = await api.createDemoSession();
+      }
+      setDemoMode(true);
+      setAuthState("authenticated");
+      setAuthStatusMeta({
+        ops_auth_configured: true,
+        app_env: "isolated_demo",
+      });
+      setAuthDetail(null);
+      setRuntimeStatus(DEMO_RUNTIME_STATUS);
+      setIntegrationsHealth(DEMO_INTEGRATIONS_HEALTH);
+      setPatterns(structuredClone(INITIAL_DEMO_PATTERNS));
+      setBrands(structuredClone(INITIAL_DEMO_BRANDS));
+      setEvalSummary(structuredClone(DEMO_EVAL_SUMMARY));
+      setEvalError(null);
+      setActivePage("overview");
+      setSearch("");
+      setStatusFilter("");
+      setReasonFilter("");
+      setLangFilter("");
+      setModeFilter("");
+      applyDemoSnapshot(snap, snap.conversations[0]?.id ?? null);
+      setBanner(
+        "Connected to isolated Sandbox Demo session (shared Python V2 core engine, zero prod DB writes or live TMS calls)."
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `Shared demo backend unavailable: ${err.message}`
+          : "Shared demo backend unavailable. Please retry shortly."
+      );
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleResetDemo = () => {
+  const handleResetDemo = async () => {
     if (!demoMode) return;
-    const freshSummaries = structuredClone(INITIAL_DEMO_SUMMARIES);
-    const freshDetails = structuredClone(INITIAL_DEMO_DETAILS);
-    setDemoSummaries(freshSummaries);
-    setDemoDetails(freshDetails);
-    setDemoPendingMap(initDemoPendingState());
-    setMetrics(computeDemoMetrics(freshSummaries));
-    setAllConversations(freshSummaries);
-    setConversations(freshSummaries);
-    const nextSel = selectedId && freshDetails[selectedId] ? selectedId : freshSummaries[0]?.id ?? null;
-    setSelectedId(nextSel);
-    setDetail(nextSel ? structuredClone(freshDetails[nextSel]) : null);
-    setPatterns(structuredClone(INITIAL_DEMO_PATTERNS));
-    setBrands(structuredClone(INITIAL_DEMO_BRANDS));
-    setCustomerInput("");
-    setOpsInput("");
-    setBanner("Demo state reset cleanly to initial synthetic shipments.");
+    setBusy(true);
     setErrorMsg(null);
+    try {
+      let snap: DemoSessionSnapshot;
+      if (demoSessionId) {
+        try {
+          snap = await api.resetDemoSession(demoSessionId);
+        } catch {
+          snap = await api.createDemoSession();
+        }
+      } else {
+        snap = await api.createDemoSession();
+      }
+      applyDemoSnapshot(snap, selectedId);
+      setPatterns(structuredClone(INITIAL_DEMO_PATTERNS));
+      setBrands(structuredClone(INITIAL_DEMO_BRANDS));
+      setCustomerInput("");
+      setOpsInput("");
+      setBanner("Demo state reset cleanly to initial synthetic shipments.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to reset demo session.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSignOut = () => {
     clearOpsCredentials();
     setDemoMode(false);
-    setDemoSummaries(structuredClone(INITIAL_DEMO_SUMMARIES));
-    setDemoDetails(structuredClone(INITIAL_DEMO_DETAILS));
-    setDemoPendingMap(initDemoPendingState());
+    setDemoSessionId(null);
+    try {
+      window.sessionStorage.removeItem(DEMO_SESSION_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    setDemoSummaries([]);
+    setDemoDetails({});
     setAuthState("signed_out");
     setAuthDetail(null);
     setMetrics(null);
@@ -614,49 +659,38 @@ export default function App() {
     const payloadText = (presetText ?? customerInput).trim();
     if (!selectedId || !payloadText || busy) return;
     if (demoMode) {
-      const currentDetail = demoDetails[selectedId];
-      if (!currentDetail) return;
-      const nowIso = new Date().toISOString();
-      const simOut = simulateDemoCustomerTurn(
-        currentDetail,
-        demoPendingMap[selectedId] ?? null,
-        payloadText
-      );
-      if (simOut.bannerText) {
-        setBanner(simOut.bannerText);
-        if (simOut.updatedDetail.messages.length === currentDetail.messages.length) {
-          if (!presetText) setCustomerInput("");
-          return;
+      setBusy(true);
+      setErrorMsg(null);
+      try {
+        let activeSid = demoSessionId;
+        if (!activeSid) {
+          const fresh = await api.createDemoSession();
+          activeSid = fresh.session_id;
         }
+        let res;
+        try {
+          res = await api.sendDemoCustomerReply(activeSid, selectedId, payloadText);
+        } catch (innerErr) {
+          if (innerErr instanceof ApiError && innerErr.status === 404) {
+            const recreated = await api.createDemoSession();
+            setBanner("Demo session expired or restarted — started a fresh isolated demo session.");
+            res = await api.sendDemoCustomerReply(recreated.session_id, selectedId, payloadText);
+          } else {
+            throw innerErr;
+          }
+        }
+        applyDemoSnapshot(res.snapshot, selectedId);
+        if (res.decision_intent === "opted_out_suppressed") {
+          setBanner("Customer is opted out (STOP); outbound automation suppressed.");
+        } else if (res.decision_intent === "human_mode_logged") {
+          setBanner("Human Takeover active — AI auto-reply suppressed cleanly.");
+        }
+        if (!presetText) setCustomerInput("");
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to process demo customer reply.");
+      } finally {
+        setBusy(false);
       }
-
-      const nextDetail = simOut.updatedDetail;
-      const updatedPendingMap = { ...demoPendingMap, [selectedId]: simOut.updatedPending };
-      const updatedDetails = { ...demoDetails, [selectedId]: nextDetail };
-      const updatedSummaries = demoSummaries.map((item) =>
-        item.id === selectedId
-          ? {
-              ...item,
-              language: nextDetail.conversation.language,
-              state: nextDetail.conversation.state,
-              assigned_mode: nextDetail.conversation.assigned_mode,
-              resolved_outcome: nextDetail.conversation.resolved_outcome,
-              shipment_status: nextDetail.shipment.status,
-              opted_out: nextDetail.shipment.opted_out,
-              pincode: nextDetail.shipment.pincode,
-              last_message_preview: simOut.previewText,
-              updated_at: nowIso,
-            }
-          : item
-      );
-      setDemoPendingMap(updatedPendingMap);
-      setDemoDetails(updatedDetails);
-      setDemoSummaries(updatedSummaries);
-      setDetail(nextDetail);
-      setConversations(filterDemoList(updatedSummaries));
-      setAllConversations(updatedSummaries);
-      setMetrics(computeDemoMetrics(updatedSummaries));
-      if (!presetText) setCustomerInput("");
       return;
     }
     setBusy(true);
@@ -675,29 +709,20 @@ export default function App() {
   const handleTakeoverToggle = async () => {
     if (!detail || busy) return;
     if (demoMode) {
-      const nextMode = detail.conversation.assigned_mode === "human" ? "ai" : "human";
-      const nextDetail = structuredClone(detail);
-      nextDetail.conversation.assigned_mode = nextMode;
-      if (nextMode === "human") {
-        nextDetail.conversation.state = "human_active";
-      } else if (nextDetail.conversation.state === "human_active") {
-        nextDetail.conversation.state = nextDetail.conversation.pending_action
-          ? "awaiting_confirmation"
-          : "awaiting_reply";
+      if (!demoSessionId) return;
+      setBusy(true);
+      setErrorMsg(null);
+      try {
+        const snap =
+          detail.conversation.assigned_mode === "human"
+            ? await api.demoRelease(demoSessionId, detail.conversation.id)
+            : await api.demoTakeover(demoSessionId, detail.conversation.id);
+        applyDemoSnapshot(snap, detail.conversation.id);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Demo takeover update failed.");
+      } finally {
+        setBusy(false);
       }
-      const cid = nextDetail.conversation.id;
-      const updatedDetails = { ...demoDetails, [cid]: nextDetail };
-      const updatedSummaries = demoSummaries.map((item) =>
-        item.id === cid
-          ? { ...item, assigned_mode: nextMode, state: nextDetail.conversation.state }
-          : item
-      );
-      setDemoDetails(updatedDetails);
-      setDemoSummaries(updatedSummaries);
-      setDetail(nextDetail);
-      setConversations(filterDemoList(updatedSummaries));
-      setAllConversations(updatedSummaries);
-      setMetrics(computeDemoMetrics(updatedSummaries));
       return;
     }
     setBusy(true);
@@ -757,60 +782,46 @@ export default function App() {
 
     const messageText = opsInput.trim() || `Operator executed manual ${opsAction}`;
     if (demoMode) {
-      const nowIso = new Date().toISOString();
-      const nextDetail = structuredClone(detail);
-      const nextMsgId =
-        nextDetail.messages.reduce((m, item) => Math.max(m, item.id), 100) + 1;
-      nextDetail.messages.push({
-        id: nextMsgId,
-        sender: "ops",
-        text: messageText,
-        intent_detected: opsAction || "operator_note",
-        resolution_source: "human",
-        created_at: nowIso,
-      });
-      if (opsAction) {
-        nextDetail.conversation.state = "resolved";
-        nextDetail.conversation.resolved_outcome = opsAction;
-        nextDetail.conversation.resolved_at = nowIso;
-        nextDetail.idempotency_records.push({
-          id: nextDetail.idempotency_records.length + 1,
-          idempotency_key: `DEMO-SIM-${nextDetail.shipment.awb}-${opsAction}`,
-          action_type: opsAction,
-          endpoint: `/v1/shipments/${nextDetail.shipment.awb}/${opsAction} (demo)`,
-          status: "succeeded_demo",
-          http_status: 200,
-          attempt_count: 1,
-          created_at: nowIso,
-        });
+      if (!demoSessionId) return;
+      setBusy(true);
+      setErrorMsg(null);
+      try {
+        let payload: Record<string, unknown> = {};
+        if (opsAction === "reattempt") {
+          payload = { date: opsReattemptDate, slot: opsReattemptSlot, note: messageText };
+        } else if (opsAction === "address_update") {
+          payload = {
+            line1: opsAddrLine1.trim(),
+            landmark: opsAddrLandmark.trim(),
+            city: opsAddrCity.trim(),
+            pincode: opsAddrPincode.trim(),
+          };
+        } else if (opsAction === "prepaid") {
+          payload = { mode: "prepaid" };
+        } else if (opsAction === "rto") {
+          payload = { reason: "ops_confirmed_rto" };
+        }
+        const snap = await api.demoOperatorMessage(
+          demoSessionId,
+          detail.conversation.id,
+          messageText,
+          opsAction || undefined,
+          Object.keys(payload).length > 0 ? payload : undefined
+        );
+        applyDemoSnapshot(snap, detail.conversation.id);
+        setOpsInput("");
+        setOpsAction("");
+        setOpsConfirmPending(false);
+        setOpsAddrLine1("");
+        setOpsAddrLandmark("");
+        setOpsAddrCity("");
+        setOpsAddrPincode("");
+        setBanner("Demo operator action executed through isolated session ledger (no live TMS write).");
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Demo operator action failed.");
+      } finally {
+        setBusy(false);
       }
-      const cid = nextDetail.conversation.id;
-      const updatedDetails = { ...demoDetails, [cid]: nextDetail };
-      const updatedSummaries = demoSummaries.map((item) =>
-        item.id === cid
-          ? {
-              ...item,
-              state: nextDetail.conversation.state,
-              resolved_outcome: nextDetail.conversation.resolved_outcome,
-              last_message_preview: messageText,
-              updated_at: nowIso,
-            }
-          : item
-      );
-      setDemoDetails(updatedDetails);
-      setDemoSummaries(updatedSummaries);
-      setDetail(nextDetail);
-      setConversations(filterDemoList(updatedSummaries));
-      setAllConversations(updatedSummaries);
-      setMetrics(computeDemoMetrics(updatedSummaries));
-      setOpsInput("");
-      setOpsAction("");
-      setOpsConfirmPending(false);
-      setOpsAddrLine1("");
-      setOpsAddrLandmark("");
-      setOpsAddrCity("");
-      setOpsAddrPincode("");
-      setBanner("Demo operator action simulated locally (no live TMS write executed).");
       return;
     }
     setBusy(true);
@@ -851,28 +862,22 @@ export default function App() {
   const handleVoiceCall = async () => {
     if (!detail || busy) return;
     if (demoMode) {
-      const lang = detail.shipment.preferred_language || "en";
-      const ivr_script =
-        lang === "hi"
-          ? `नमस्ते, ${detail.shipment.brand} से आपकी डिलीवरी ${detail.shipment.awb} की पुष्टि के लिए डेमो कॉल।`
-          : `Demo IVR call preview for ${detail.shipment.brand} shipment ${detail.shipment.awb}.`;
-      const simulated: VoiceCallResult = {
-        status: "demo_browser_speech_only",
-        awb: detail.shipment.awb,
-        language: lang,
-        ivr_script,
-        dtmf_options: [
-          { key: "1", action: "confirm_reattempt" },
-          { key: "2", action: "prepaid_link" },
-          { key: "9", action: "human_agent" },
-        ],
-      };
-      setVoicePreview(simulated);
-      if ("speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(ivr_script);
-        utter.lang = lang === "hi" ? "hi-IN" : lang === "ta" ? "ta-IN" : "en-IN";
-        window.speechSynthesis.speak(utter);
+      if (!demoSessionId) return;
+      setBusy(true);
+      setErrorMsg(null);
+      try {
+        const res = await api.demoVoiceCall(demoSessionId, detail.conversation.id);
+        setVoicePreview(res);
+        if ("speechSynthesis" in window) {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(res.ivr_script);
+          utter.lang = res.language === "hi" ? "hi-IN" : res.language === "ta" ? "ta-IN" : "en-IN";
+          window.speechSynthesis.speak(utter);
+        }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Demo IVR preview failed.");
+      } finally {
+        setBusy(false);
       }
       return;
     }
@@ -1090,8 +1095,8 @@ export default function App() {
           className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs text-indigo-950 dark:border-indigo-900/60 dark:bg-indigo-950/35 dark:text-indigo-200"
         >
           <span>
-            <strong>Isolated Sandbox Demo Mode:</strong> Viewing synthetic browser shipments (
-            <code>DEMOAWB00001–06</code>). Deterministic browser simulation — zero live TMS writes, Gemini API calls, or production database reads.
+            <strong>Isolated Sandbox Demo Mode:</strong> Viewing synthetic shipments (
+            <code>DEMOAWB00001–06</code>) powered by the shared Python V2 conversation engine (<code>/api/demo</code>) — zero live TMS writes, Gemini API calls, or production database reads.
           </span>
           <div className="flex items-center gap-2">
             <button
