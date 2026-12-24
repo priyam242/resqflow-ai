@@ -2,32 +2,55 @@ name: Scheduled Reminder & Polling Maintenance
 
 on:
   schedule:
-    # Runs every 15 minutes at zero infrastructure cost once configured
+    # Configured 15-minute schedule (actual cadence subject to GitHub Actions queue latency)
     - cron: "*/15 * * * *"
   workflow_dispatch:
+
+concurrency:
+  group: resqflow-maintenance-tick
+  cancel-in-progress: false
 
 jobs:
   trigger-maintenance:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger restricted maintenance tick if configured
+      - name: Checkout repository for response validator
+        uses: actions/checkout@v4
+
+      - name: Verify required configuration (fail closed when missing)
         env:
           RESQFLOW_APP_URL: ${{ vars.RESQFLOW_APP_URL }}
           MAINTENANCE_TRIGGER_TOKEN: ${{ secrets.MAINTENANCE_TRIGGER_TOKEN }}
         run: |
           if [ -z "$RESQFLOW_APP_URL" ] || [ -z "$MAINTENANCE_TRIGGER_TOKEN" ]; then
-            echo "RESQFLOW_APP_URL or MAINTENANCE_TRIGGER_TOKEN not configured; skipping safely."
-            exit 0
+            echo "::error::Missing required RESQFLOW_APP_URL or MAINTENANCE_TRIGGER_TOKEN configuration."
+            exit 1
           fi
+
+      - name: Trigger restricted maintenance endpoint (single attempt, no blind retries)
+        id: tick
+        env:
+          RESQFLOW_APP_URL: ${{ vars.RESQFLOW_APP_URL }}
+          MAINTENANCE_TRIGGER_TOKEN: ${{ secrets.MAINTENANCE_TRIGGER_TOKEN }}
+          TRIGGER_EVENT: ${{ github.event_name }}
+        run: |
           TARGET_URL="${RESQFLOW_APP_URL%/}/api/maintenance/tick"
+          TRIGGER_SOURCE="github_actions_${TRIGGER_EVENT}"
           HTTP_CODE=$(curl -sS -o /tmp/maint_resp.json -w "%{http_code}" \
             -X POST "$TARGET_URL" \
             -H "X-Maintenance-Token: $MAINTENANCE_TRIGGER_TOKEN" \
+            -H "X-Trigger-Source: $TRIGGER_SOURCE" \
             -H "Accept: application/json" \
-            --max-time 45)
+            --max-time 120)
+          echo "http_code=$HTTP_CODE" >> "$GITHUB_OUTPUT"
           echo "Maintenance endpoint HTTP status: $HTTP_CODE"
-          cat /tmp/maint_resp.json || true
-          echo ""
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "::error::Maintenance endpoint failed with HTTP $HTTP_CODE (not retrying POST blindly)."
             exit 1
           fi
+
+      - name: Validate JSON response and write sanitized summary
+        run: |
+          python3 scripts/validate_maintenance_response.py /tmp/maint_resp.json \
+            --summary-file "$GITHUB_STEP_SUMMARY" \
+            --trigger-event "${{ github.event_name }}"

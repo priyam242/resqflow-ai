@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+import time
 from typing import Any
 
 from sqlalchemy import select, text
@@ -12,12 +13,13 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..database import get_session_factory
 from ..models.conversation import Conversation
-from ..models.shipment import Shipment, ShipmentTimelineEvent
+from ..models.shipment import Shipment, ShipmentTimelineEvent, utc_now
 from ..safety.crypto import decrypt_secret
 from ..safety.pii import get_safe_logger
 from ..tms.client import TmsClient, TmsClientError, hash_api_key
 from .ndr_ingestion import poll_and_reconcile_ndrs
 from .reminders import process_no_reply_reminders
+from .telemetry import record_integration_event
 
 logger = get_safe_logger(__name__)
 
@@ -167,6 +169,7 @@ async def run_maintenance_cycle(
     tms_client: TmsClient | None = None,
     now_utc: datetime | None = None,
     reminder_delay_minutes: int | None = None,
+    trigger_source: str = "external_trigger_unverified",
 ) -> dict[str, Any]:
     """Run one safe maintenance cycle: reminders/escalation, NDR polling, and STOP retries.
 
@@ -179,8 +182,20 @@ async def run_maintenance_cycle(
       on a dedicated AUTOCOMMIT connection separate from the ORM session.
     - On SQLite, multi-worker locking is unsupported; deploy with 1 worker only.
     """
+    t0 = time.perf_counter()
     if _MAINTENANCE_LOCK.locked():
-        return {"status": "skipped_in_process_lock"}
+        res = {"status": "skipped_in_process_lock"}
+        record_integration_event(
+            db,
+            subsystem="scheduler",
+            status="skipped",
+            duration_ms=(time.perf_counter() - t0) * 1000.0,
+            error_category="skipped_in_process_lock",
+            trigger_source=trigger_source,
+            details={"concurrency_mode": "in_process_lock"},
+            commit=True,
+        )
+        return res
 
     async with _MAINTENANCE_LOCK:
         bind = db.get_bind()
@@ -191,10 +206,21 @@ async def run_maintenance_cycle(
         if is_postgres:
             url_str = str(getattr(bind, "url", ""))
             if _is_transaction_pooler_url(url_str):
-                return {
+                res = {
                     "status": "skipped_unsafe_transaction_pooler_lock",
                     "reason": "Session advisory locks are unsafe under PgBouncer/Neon transaction pooling.",
                 }
+                record_integration_event(
+                    db,
+                    subsystem="scheduler",
+                    status="skipped",
+                    duration_ms=(time.perf_counter() - t0) * 1000.0,
+                    error_category="skipped_unsafe_transaction_pooler_lock",
+                    trigger_source=trigger_source,
+                    details={"concurrency_mode": "transaction_pooler_blocked"},
+                    commit=True,
+                )
+                return res
             lock_conn = bind.connect().execution_options(isolation_level="AUTOCOMMIT")
             pg_locked = bool(
                 lock_conn.execute(
@@ -204,7 +230,18 @@ async def run_maintenance_cycle(
             )
             if not pg_locked:
                 lock_conn.close()
-                return {"status": "skipped_pg_advisory_lock"}
+                res = {"status": "skipped_pg_advisory_lock"}
+                record_integration_event(
+                    db,
+                    subsystem="scheduler",
+                    status="skipped",
+                    duration_ms=(time.perf_counter() - t0) * 1000.0,
+                    error_category="skipped_pg_advisory_lock",
+                    trigger_source=trigger_source,
+                    details={"concurrency_mode": "pg_advisory_lock_busy"},
+                    commit=True,
+                )
+                return res
 
         try:
             reminders = process_no_reply_reminders(
@@ -240,9 +277,47 @@ async def run_maintenance_cycle(
             except TmsClientError as exc:
                 opt_out_retry = {"error": type(exc).__name__}
 
+            concurrency_mode = "pg_advisory_lock" if is_postgres else "single_worker_sqlite"
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            failures_count = (
+                (1 if isinstance(polling, dict) and polling.get("error") else 0)
+                + (int(opt_out_retry.get("failed", 0)) if isinstance(opt_out_retry, dict) else 0)
+                + (1 if isinstance(opt_out_retry, dict) and opt_out_retry.get("error") else 0)
+            )
+            sched_status = "failed" if failures_count > 0 else "healthy"
+            sched_details: dict[str, Any] = {
+                "concurrency_mode": concurrency_mode,
+                "ndrs_fetched": polling.get("fetched") if isinstance(polling, dict) else None,
+                "new_ndrs": polling.get("created") if isinstance(polling, dict) else None,
+                "existing_ndrs": polling.get("existing") if isinstance(polling, dict) else None,
+                "outreach_started": polling.get("outreach_started", polling.get("outreach_sent")) if isinstance(polling, dict) else None,
+                "reminders_sent": reminders.get("reminded") if isinstance(reminders, dict) else None,
+                "human_escalations": reminders.get("escalated") if isinstance(reminders, dict) else None,
+                "failures": failures_count,
+            }
+            if isinstance(polling, dict) and not polling.get("error") and not polling.get("skipped"):
+                sched_details["last_polling_success_at"] = utc_now().isoformat()
+
+            record_integration_event(
+                db,
+                subsystem="scheduler",
+                status=sched_status,
+                duration_ms=elapsed_ms,
+                error_category=(
+                    str(polling.get("error"))
+                    if isinstance(polling, dict) and polling.get("error")
+                    else None
+                ),
+                trigger_source=trigger_source,
+                details=sched_details,
+                commit=True,
+            )
+
             return {
                 "status": "ok",
-                "concurrency_mode": "pg_advisory_lock" if is_postgres else "single_worker_sqlite",
+                "trigger_source": trigger_source,
+                "duration_ms": elapsed_ms,
+                "concurrency_mode": concurrency_mode,
                 "reminders": reminders,
                 "polling": polling,
                 "opt_out_retry": opt_out_retry,
@@ -275,7 +350,7 @@ async def background_maintenance_loop(stop_event: asyncio.Event) -> None:
         sf = get_session_factory()
         db = sf()
         try:
-            await run_maintenance_cycle(db)
+            await run_maintenance_cycle(db, trigger_source="internal_worker")
         except Exception as exc:  # noqa: BLE001
             logger.warning("Background maintenance cycle error: %s", type(exc).__name__)
         finally:

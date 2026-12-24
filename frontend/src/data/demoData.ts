@@ -3,10 +3,109 @@ import type {
   ConversationDetail,
   ConversationSummary,
   EvalSummaryResponse,
+  IntegrationsHealthResponse,
   OpsMetrics,
   PatternListResponse,
   RuntimeStatusResponse,
 } from "../types";
+
+export const DEMO_INTEGRATIONS_HEALTH: IntegrationsHealthResponse = {
+  checked_at: new Date().toISOString(),
+  is_demo: true,
+  database: {
+    provider: "Synthetic Browser State (Demo Mode)",
+    dialect: "browser_memory",
+    configured: true,
+    connected: true,
+    status: "recently_verified",
+    latency_ms: 0.4,
+    last_verified_at: new Date().toISOString(),
+    error_category: null,
+  },
+  gemini: {
+    configured: true,
+    model: "gemini-3.5-flash-lite",
+    model_source: "demo_preview",
+    status: "configured_unverified",
+    stale: false,
+    last_attempted_at: null,
+    last_success_at: null,
+    last_failure_at: null,
+    total_recorded_attempts: 1,
+    successful_calls: 1,
+    failed_calls: 0,
+    rate_limited_calls: 0,
+    fallback_invocations_db: 1,
+    successful_ai_replies_db: 1,
+    estimated_cost_inr: 0.0028,
+    last_error_category: null,
+    telemetry_note: "Isolated Demo Mode — zero external Gemini API calls executed in browser.",
+  },
+  tms: {
+    base_url_configured: true,
+    default_tenant_key_configured: true,
+    per_request_judge_keys_supported: true,
+    read_connectivity: {
+      status: "configured_unverified",
+      stale: false,
+      last_success_at: null,
+      last_attempt_at: null,
+      recent_failures: 0,
+      retry_count: 0,
+      last_rate_limit_at: null,
+      last_error_category: null,
+    },
+    write_connectivity: {
+      status: "configured_unverified",
+      stale: false,
+      last_success_at: null,
+      last_attempt_at: null,
+      persisted_succeeded_writes: 2,
+      persisted_failed_or_pending_writes: 0,
+      recent_failures: 0,
+      retry_count: 0,
+      last_rate_limit_at: null,
+      last_error_category: null,
+    },
+    reconciliation: {
+      status: "configured_unverified",
+      stale: false,
+      last_success_at: null,
+      persisted_reconciled_count: 0,
+    },
+  },
+  scheduler: {
+    automation_method: "External scheduler (GitHub Actions / Cron endpoint)",
+    internal_worker_enabled: false,
+    internal_worker_status: "disabled_by_design",
+    external_trigger_configured: false,
+    configured_schedule: "Demo showcase (no live cron runs)",
+    status: "never_verified",
+    stale: false,
+    last_request_at: null,
+    last_success_at: null,
+    last_duration_ms: null,
+    last_trigger_source: "demo_preview",
+    last_error_category: null,
+    concurrency_mode: "isolated_browser",
+    last_counts: {
+      ndrs_fetched: null,
+      new_ndrs: null,
+      existing_ndrs: null,
+      outreach_started: null,
+      reminders_sent: null,
+      human_escalations: null,
+      failures: null,
+    },
+  },
+  ingestion: {
+    mode: "Polling",
+    polling_status: "idle_or_unverified",
+    last_successful_polling_at: null,
+    webhook_enabled: false,
+    webhook_status: "disabled_by_design",
+  },
+};
 
 export const DEMO_RUNTIME_STATUS: RuntimeStatusResponse = {
   app_env: "isolated_demo",
@@ -170,6 +269,19 @@ export const INITIAL_DEMO_DETAILS: Record<string, ConversationDetail> = {
         intent_detected: "awaiting_confirmation",
         resolution_source: "rule",
         created_at: minsAgo(6),
+        decision_explanation: {
+          language: "hi",
+          intent_detected: "reattempt",
+          decision_source: "rule",
+          proposed_action: "reattempt",
+          confirmation_status: "required_pending",
+          validated_slot: "evening",
+          brand_policy_restriction: "allowed",
+          human_takeover_active: false,
+          tms_sync_result: "awaiting_customer_confirmation",
+          duplicate_protection: "not_needed",
+          estimated_cost_inr: 0,
+        },
       },
     ],
     timeline: [
@@ -258,6 +370,20 @@ export const INITIAL_DEMO_DETAILS: Record<string, ConversationDetail> = {
         intent_detected: "address_update",
         resolution_source: "rule",
         created_at: minsAgo(24),
+        decision_explanation: {
+          language: "hinglish",
+          intent_detected: "address_update",
+          decision_source: "rule",
+          proposed_action: "address_update",
+          confirmation_status: "received",
+          pincode_validation: "valid",
+          serviceability_result: "serviceable",
+          brand_policy_restriction: "allowed",
+          human_takeover_active: false,
+          tms_sync_result: "succeeded",
+          duplicate_protection: "applied",
+          estimated_cost_inr: 0,
+        },
       },
     ],
     timeline: [
@@ -357,6 +483,18 @@ export const INITIAL_DEMO_DETAILS: Record<string, ConversationDetail> = {
         intent_detected: "prepaid",
         resolution_source: "rule",
         created_at: minsAgo(38),
+        decision_explanation: {
+          language: "ta",
+          intent_detected: "prepaid",
+          decision_source: "rule",
+          proposed_action: "prepaid",
+          confirmation_status: "received",
+          brand_policy_restriction: "allowed",
+          human_takeover_active: false,
+          tms_sync_result: "succeeded",
+          duplicate_protection: "applied",
+          estimated_cost_inr: 0,
+        },
       },
     ],
     timeline: [
@@ -468,16 +606,37 @@ export function computeDemoMetrics(summaries: ConversationSummary[]): OpsMetrics
   const rto = summaries.filter((s) => s.resolved_outcome === "rto").length;
   const totalLlm = summaries.reduce((acc, s) => acc + s.llm_calls_count, 0);
   const totalCost = Number(summaries.reduce((acc, s) => acc + s.estimated_cost_inr, 0).toFixed(4));
+  const atRiskCount = summaries.filter(
+    (s) =>
+      !s.opted_out &&
+      !["rto_confirmed", "reattempt_scheduled", "address_updated", "prepaid_link_sent"].includes(
+        s.shipment_status
+      )
+  ).length;
+  const statusBreakdown: Record<string, number> = {};
+  const reasonBreakdown: Record<string, number> = {};
+  const languageBreakdown: Record<string, number> = {};
+  for (const s of summaries) {
+    statusBreakdown[s.shipment_status || "open"] =
+      (statusBreakdown[s.shipment_status || "open"] || 0) + 1;
+    const rc = s.reason_code || "UNKNOWN";
+    reasonBreakdown[rc] = (reasonBreakdown[rc] || 0) + 1;
+    const lg = s.language || "en";
+    languageBreakdown[lg] = (languageBreakdown[lg] || 0) + 1;
+  }
+  const todayStr = new Date().toISOString().slice(0, 10);
 
   return {
     total_shipments: total,
     contacted_count: total,
+    customer_responded_count: total > 0 ? Math.max(total - 1, 0) : 0,
     resolved_count: resolved,
     actioned_count: actioned,
     actioned_pct: total ? Number(((actioned / total) * 100).toFixed(2)) : null,
     scheduled_reattempts_count: reatt,
     address_updates_count: addr,
     prepaid_conversions_count: prep,
+    tms_write_success_count: actioned,
     confirmed_deliveries_count: null,
     confirmed_delivery_rate_pct: null,
     rescued_count: null,
@@ -485,13 +644,20 @@ export function computeDemoMetrics(summaries: ConversationSummary[]): OpsMetrics
     rto_count: rto,
     opted_out_count: optedOut,
     human_escalated_count: human,
+    human_intervention_rate_pct: total ? Number(((human / total) * 100).toFixed(2)) : null,
     contact_rate_pct: total ? 100 : null,
     median_time_to_resolve_minutes: resolved ? 21.5 : null,
     total_llm_calls: totalLlm,
+    successful_llm_replies_count: totalLlm,
     total_estimated_cost_inr: totalCost,
     cost_per_actioned_shipment_inr: actioned ? Number((totalCost / actioned).toFixed(4)) : null,
     cost_per_rescued_shipment_inr: null,
     cost_per_confirmed_rescued_shipment_inr: null,
+    rto_exposure_eligible_count: atRiskCount,
+    rto_exposure_inr_low: total ? atRiskCount * 150 : null,
+    rto_exposure_inr_high: total ? atRiskCount * 200 : null,
+    rto_exposure_note:
+      "Demo assumption (INR 150-200/shipment) on synthetic unresolved NDRs; not realized savings.",
     under_inr_10_threshold: null,
     gate_breakdown: {
       rule: 3,
@@ -499,6 +665,18 @@ export function computeDemoMetrics(summaries: ConversationSummary[]): OpsMetrics
       llm: totalLlm,
       human: 0,
       template: 5,
+    },
+    status_breakdown: statusBreakdown,
+    reason_breakdown: reasonBreakdown,
+    language_breakdown: languageBreakdown,
+    activity_trend: total ? [{ date: todayStr, received: total, actioned, rto }] : [],
+    recovery_milestones: {
+      ndr_received: total,
+      customer_contacted: total,
+      customer_responded: total > 0 ? Math.max(total - 1, 0) : 0,
+      recovery_action_confirmed: actioned,
+      tms_write_successful: actioned,
+      physical_delivery_confirmed: null,
     },
   };
 }

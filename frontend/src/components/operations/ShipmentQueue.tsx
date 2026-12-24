@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Filter, Inbox, Search, X } from "lucide-react";
 import type { ConversationSummary } from "../../types";
 import {
@@ -42,7 +42,15 @@ export const ShipmentQueue: React.FC<ShipmentQueueProps> = ({
   onSelect,
   onClearSelection,
 }) => {
+  const [visibleLimit, setVisibleLimit] = useState(60);
   const hasFilters = Boolean(search || statusFilter || reasonFilter || langFilter || modeFilter);
+
+  useEffect(() => {
+    setVisibleLimit(60);
+  }, [search, statusFilter, reasonFilter, langFilter, modeFilter]);
+
+  const displayedConversations = conversations.slice(0, visibleLimit);
+  const remainingCount = Math.max(conversations.length - displayedConversations.length, 0);
 
   const resetFilters = () => {
     onSearchChange("");
@@ -176,7 +184,7 @@ export const ShipmentQueue: React.FC<ShipmentQueueProps> = ({
             </p>
           </div>
         ) : (
-          conversations.map((item) => {
+          displayedConversations.map((item) => {
             const active = item.id === selectedId;
             const statusMeta = getStatusMeta(item.resolved_outcome || item.state);
             const rel = formatRelativeTime(item.updated_at);
@@ -224,6 +232,17 @@ export const ShipmentQueue: React.FC<ShipmentQueueProps> = ({
               </button>
             );
           })
+        )}
+        {remainingCount > 0 && (
+          <div className="p-3 text-center">
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((prev) => prev + 60)}
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              Show next {Math.min(remainingCount, 60)} shipments ({remainingCount} more)
+            </button>
+          </div>
         )}
       </div>
     </section>

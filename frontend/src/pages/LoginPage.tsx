@@ -31,6 +31,7 @@ interface LoginPageProps {
   onSubmit: (e: React.FormEvent) => void;
   onExploreDemo: () => void;
   onRetryCheck: () => void;
+  retryCooldownSeconds?: number;
   themePreference: ThemePreference;
   onChangeTheme: (pref: ThemePreference) => void;
   scopeNotice: string;
@@ -48,6 +49,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onExploreDemo,
   onRetryCheck,
   scopeNotice,
+  retryCooldownSeconds = 0,
 }) => {
   const [showPassword, setShowPassword] = useState(false);
 
@@ -109,8 +111,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             <text x="228" y="84" fill="#CBD5E1" fontSize="9" fontFamily="Inter, sans-serif">
               Idempotent Sync
             </text>
-            <text x="348" y="24" fill="#6EE7B7" fontSize="9" fontFamily="Inter, sans-serif">
-              Recovered
+            <text x="342" y="24" fill="#6EE7B7" fontSize="9" fontFamily="Inter, sans-serif">
+              Action synced
             </text>
           </svg>
 
@@ -285,27 +287,37 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             <button
               type="button"
               onClick={onExploreDemo}
-              className="flex w-full items-center justify-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300 dark:hover:bg-indigo-950/70"
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-indigo-300 bg-indigo-50 px-4 py-2.5 text-sm font-semibold text-indigo-800 transition hover:bg-indigo-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-200 dark:hover:bg-indigo-950/80"
             >
               <span>Explore Demo</span>
             </button>
-            <p className="mt-2 text-center text-[11px] leading-4 text-slate-500 dark:text-slate-400">
-              Preview all console screens using isolated synthetic data. Zero production records
-              or credentials required.
+            <p className="mt-2 text-center text-[11px] leading-4 text-slate-600 dark:text-slate-300">
+              Explore a safe interactive demo with sample shipments. No credentials required.
             </p>
           </div>
 
           {authState === "server_error" && (
-            <div className="mt-6 space-y-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
-              <div className="font-semibold">Unable to reach operations API</div>
-              <p>{authDetail || "Please verify backend availability and retry."}</p>
+            <div className="mt-6 space-y-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">
+              <div className="font-semibold">
+                {retryCooldownSeconds > 0
+                  ? "Service temporarily busy. Please retry shortly."
+                  : "Unable to reach operations API"}
+              </div>
+              <p>
+                {retryCooldownSeconds > 0
+                  ? `Operations API rate-limit active. Retry available in ${retryCooldownSeconds}s, or open Explore Demo above.`
+                  : authDetail || "Please verify backend availability and retry."}
+              </p>
               <button
                 type="button"
+                disabled={retryCooldownSeconds > 0}
                 onClick={onRetryCheck}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 font-medium text-red-800 hover:bg-red-100 dark:border-red-800 dark:bg-slate-900 dark:text-red-200"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 font-medium text-red-800 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 dark:border-red-800 dark:bg-slate-900 dark:text-red-200"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                Retry Connection
+                {retryCooldownSeconds > 0
+                  ? `Retry Connection (${retryCooldownSeconds}s)`
+                  : "Retry Connection"}
               </button>
             </div>
           )}

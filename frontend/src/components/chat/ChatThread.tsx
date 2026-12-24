@@ -1,9 +1,12 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Bot,
   CalendarClock,
   Check,
+  ChevronDown,
+  ChevronUp,
+  HelpCircle,
   MessageSquare,
   PanelRight,
   PhoneCall,
@@ -12,7 +15,7 @@ import {
   User,
   UserCog,
 } from "lucide-react";
-import type { ConversationDetail, VoiceCallResult } from "../../types";
+import type { ConversationDetail, DecisionExplanation, VoiceCallResult } from "../../types";
 import {
   SOURCE_BADGE,
   formatIstTimestamp,
@@ -83,6 +86,11 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onOpenMobileDetails,
 }) => {
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const [expandedExplanationIds, setExpandedExplanationIds] = useState<Record<number, boolean>>({});
+
+  const toggleExplanation = (msgId: number) => {
+    setExpandedExplanationIds((prev) => ({ ...prev, [msgId]: !prev[msgId] }));
+  };
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -296,6 +304,34 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                   </div>
                 </div>
                 <div className="whitespace-pre-wrap break-words">{m.text}</div>
+
+                {/* Expandable AI Decision Explanation ("Why this decision?") */}
+                {!isCust && (
+                  <div className="mt-2 border-t border-white/15 pt-1.5 dark:border-slate-600/50">
+                    <button
+                      type="button"
+                      onClick={() => toggleExplanation(m.id)}
+                      aria-expanded={Boolean(expandedExplanationIds[m.id])}
+                      className={`inline-flex items-center gap-1 text-[10px] font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-indigo-400 ${
+                        isOps
+                          ? "text-indigo-700 dark:text-indigo-300"
+                          : "text-slate-300 hover:text-white"
+                      }`}
+                    >
+                      <HelpCircle className="h-3 w-3" />
+                      <span>Why this decision?</span>
+                      {expandedExplanationIds[m.id] ? (
+                        <ChevronUp className="h-3 w-3" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3" />
+                      )}
+                    </button>
+
+                    {expandedExplanationIds[m.id] && (
+                      <DecisionExplanationBox explanation={m.decision_explanation} isOps={isOps} />
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           );
@@ -483,5 +519,95 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
         </div>
       </div>
     </section>
+  );
+};
+
+const SOURCE_HUMAN_LABELS: Record<string, string> = {
+  rule: "Deterministic rules (Gate 1)",
+  approved_pattern: "Human-approved KB pattern (Gate 2)",
+  llm: "Privacy-safe Gemini cues (Gate 3)",
+  guardrail: "Safety & STOP guardrail shield",
+  template: "Localized response template",
+  human: "Human operator",
+};
+
+const DecisionExplanationBox: React.FC<{
+  explanation?: DecisionExplanation | null;
+  isOps: boolean;
+}> = ({ explanation, isOps }) => {
+  const boxCls = isOps
+    ? "mt-1.5 rounded-lg border border-indigo-200 bg-white/90 p-2 text-[11px] text-slate-700 dark:border-indigo-800/70 dark:bg-slate-900/90 dark:text-slate-200"
+    : "mt-1.5 rounded-lg border border-slate-600/60 bg-slate-900/80 p-2 text-[11px] text-slate-200";
+
+  if (!explanation) {
+    return (
+      <div className={boxCls}>
+        Decision details unavailable for this message.
+      </div>
+    );
+  }
+
+  const rows: Array<{ label: string; value: string }> = [];
+  if (explanation.intent_detected) {
+    rows.push({ label: "Detected intent", value: explanation.intent_detected.replace(/_/g, " ") });
+  }
+  if (explanation.decision_source) {
+    rows.push({
+      label: "Decision source",
+      value: SOURCE_HUMAN_LABELS[explanation.decision_source] || explanation.decision_source,
+    });
+  }
+  if (explanation.language) {
+    rows.push({ label: "Language", value: formatLanguageLabel(explanation.language) });
+  }
+  if (explanation.proposed_action) {
+    rows.push({ label: "Proposed action", value: explanation.proposed_action.replace(/_/g, " ") });
+  }
+  if (explanation.confirmation_status) {
+    rows.push({ label: "Customer confirmation", value: explanation.confirmation_status.replace(/_/g, " ") });
+  }
+  if (explanation.validated_date || explanation.validated_slot) {
+    rows.push({
+      label: "Validated schedule",
+      value: [explanation.validated_date, explanation.validated_slot].filter(Boolean).join(" · "),
+    });
+  }
+  if (explanation.pincode_validation && explanation.pincode_validation !== "not_applicable") {
+    rows.push({ label: "Pincode validation", value: explanation.pincode_validation.replace(/_/g, " ") });
+  }
+  if (explanation.serviceability_result && explanation.serviceability_result !== "not_applicable") {
+    rows.push({ label: "Serviceability", value: explanation.serviceability_result.replace(/_/g, " ") });
+  }
+  if (explanation.brand_policy_restriction) {
+    rows.push({ label: "Brand policy check", value: explanation.brand_policy_restriction.replace(/_/g, " ") });
+  }
+  if (explanation.human_takeover_active !== undefined) {
+    rows.push({ label: "Human takeover", value: explanation.human_takeover_active ? "Active" : "Not active" });
+  }
+  if (explanation.tms_sync_result) {
+    rows.push({ label: "TMS result", value: explanation.tms_sync_result.replace(/_/g, " ") });
+  }
+  if (explanation.duplicate_protection) {
+    rows.push({ label: "Duplicate protection", value: explanation.duplicate_protection.replace(/_/g, " ") });
+  }
+  if (explanation.estimated_cost_inr !== undefined && explanation.estimated_cost_inr !== null) {
+    rows.push({ label: "AI call cost", value: `₹${explanation.estimated_cost_inr}` });
+  }
+
+  if (rows.length === 0) {
+    return <div className={boxCls}>Decision details unavailable for this message.</div>;
+  }
+
+  return (
+    <dl className={boxCls}>
+      <div className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-2">
+        {rows.map((r) => (
+          <div key={r.label} className="min-w-0">
+            <dt className="inline text-[10px] opacity-75">{r.label}: </dt>
+            <dd className="inline font-semibold capitalize">{r.value}</dd>
+          </div>
+        ))}
+      </div>
+    </dl>
   );
 };

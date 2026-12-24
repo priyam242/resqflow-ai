@@ -73,16 +73,26 @@ class ConversationOrchestrator:
         text: str,
         intent_detected: str | None = None,
         resolution_source: str | None = None,
-    ) -> None:
-        self.db.add(
-            Message(
-                conversation_id=conversation.id,
-                sender=sender,
-                text=text,
-                intent_detected=intent_detected,
-                resolution_source=resolution_source,
-            )
+        decision_trace: dict[str, Any] | None = None,
+    ) -> Message:
+        msg = Message(
+            conversation_id=conversation.id,
+            sender=sender,
+            text=text,
+            intent_detected=intent_detected,
+            resolution_source=resolution_source,
         )
+        self.db.add(msg)
+        if decision_trace is not None and conversation.shipment is not None:
+            self.db.flush()
+            self._add_timeline(
+                conversation.shipment,
+                event_type="ai_decision_trace",
+                actor="decision_tracer",
+                summary=f"Recorded structured decision trace for message {msg.id}.",
+                metadata={"message_id": msg.id, **decision_trace},
+            )
+        return msg
 
     def _add_timeline(
         self,
@@ -132,6 +142,15 @@ class ConversationOrchestrator:
             text=greeting,
             intent_detected="initial_outreach",
             resolution_source="template",
+            decision_trace={
+                "language": lang,
+                "intent_detected": "initial_outreach",
+                "decision_source": "template",
+                "confirmation_status": "not_required",
+                "human_takeover_active": False,
+                "tms_sync_result": "not_executed",
+                "duplicate_protection": "not_needed",
+            },
         )
         self._add_timeline(
             shipment,
@@ -273,6 +292,18 @@ class ConversationOrchestrator:
                 text=reply,
                 intent_detected="address_pincode_unserviceable",
                 resolution_source="template",
+                decision_trace={
+                    "language": lang,
+                    "intent_detected": "address_update",
+                    "decision_source": "template",
+                    "proposed_action": "address_update",
+                    "confirmation_status": "received",
+                    "pincode_validation": "valid",
+                    "serviceability_result": "unserviceable",
+                    "human_takeover_active": False,
+                    "tms_sync_result": "not_executed",
+                    "duplicate_protection": "not_needed",
+                },
             )
             self._add_timeline(
                 shipment,
@@ -297,6 +328,16 @@ class ConversationOrchestrator:
                 text=reply,
                 intent_detected=f"{action}_tms_permanent_error",
                 resolution_source="template",
+                decision_trace={
+                    "language": lang,
+                    "intent_detected": action,
+                    "decision_source": "template",
+                    "proposed_action": action,
+                    "confirmation_status": "received",
+                    "human_takeover_active": True,
+                    "tms_sync_result": f"failed_permanent_http_{exc.status_code}",
+                    "duplicate_protection": "applied",
+                },
             )
             self._add_timeline(
                 shipment,
@@ -329,6 +370,16 @@ class ConversationOrchestrator:
                 text=reply,
                 intent_detected=f"{action}_tms_outcome_unknown",
                 resolution_source="template",
+                decision_trace={
+                    "language": lang,
+                    "intent_detected": action,
+                    "decision_source": "template",
+                    "proposed_action": action,
+                    "confirmation_status": "received",
+                    "human_takeover_active": True,
+                    "tms_sync_result": "outcome_unknown_escalated",
+                    "duplicate_protection": "applied",
+                },
             )
             self._add_timeline(
                 shipment,
@@ -359,6 +410,20 @@ class ConversationOrchestrator:
             text=reply,
             intent_detected=action,
             resolution_source="rule",
+            decision_trace={
+                "language": lang,
+                "intent_detected": action,
+                "decision_source": "rule",
+                "proposed_action": action,
+                "confirmation_status": "received",
+                "validated_date": str(payload.get("date")) if payload.get("date") else None,
+                "validated_slot": str(payload.get("slot")) if payload.get("slot") else None,
+                "pincode_validation": "valid" if action == "address_update" else "not_applicable",
+                "serviceability_result": "serviceable" if action == "address_update" else "not_applicable",
+                "human_takeover_active": False,
+                "tms_sync_result": "succeeded",
+                "duplicate_protection": "applied",
+            },
         )
         self._add_timeline(
             shipment,
@@ -427,12 +492,22 @@ class ConversationOrchestrator:
                     actor="safety_guardrail",
                     summary="Local STOP opt-out persisted; messaging and reminders suppressed.",
                 )
-                self._save_message(
+                opt_msg = self._save_message(
                     conversation,
                     sender="agent",
                     text=guard.reply_text,
                     intent_detected="opt_out",
                     resolution_source="rule",
+                    decision_trace={
+                        "language": lang,
+                        "intent_detected": "opt_out",
+                        "decision_source": "guardrail",
+                        "proposed_action": "opt_out",
+                        "confirmation_status": "not_required",
+                        "human_takeover_active": False,
+                        "tms_sync_result": "pending_local_stop_immediate",
+                        "duplicate_protection": "applied",
+                    },
                 )
                 self.db.commit()
 
@@ -490,6 +565,15 @@ class ConversationOrchestrator:
                 text=guard.reply_text,
                 intent_detected=guard.outcome,
                 resolution_source="rule",
+                decision_trace={
+                    "language": lang,
+                    "intent_detected": guard.outcome,
+                    "decision_source": "guardrail",
+                    "confirmation_status": "not_required",
+                    "human_takeover_active": conversation.assigned_mode == "human",
+                    "tms_sync_result": "not_executed",
+                    "duplicate_protection": "not_needed",
+                },
             )
             self.db.commit()
             return [guard.reply_text]
@@ -531,6 +615,16 @@ class ConversationOrchestrator:
                     text=reply,
                     intent_detected="duplicate_confirmation_ignored",
                     resolution_source="rule",
+                    decision_trace={
+                        "language": lang,
+                        "intent_detected": "duplicate_confirmation_ignored",
+                        "decision_source": "guardrail",
+                        "proposed_action": conversation.resolved_outcome,
+                        "confirmation_status": "duplicate_ignored",
+                        "human_takeover_active": False,
+                        "tms_sync_result": "skipped_already_confirmed",
+                        "duplicate_protection": "applied",
+                    },
                 )
                 self._add_timeline(
                     shipment,
@@ -627,7 +721,9 @@ class ConversationOrchestrator:
                 allowlisted_override=allowlisted,
                 api_key_override=self._llm_api_key,
                 transport=self._llm_transport,
+                db=self.db,
             )
+            turn_ai_cost = llm_res.cost_inr if llm_res is not None else 0.0
             if llm_res is not None:
                 conversation.llm_calls_count += 1
                 conversation.estimated_cost_inr = round(
@@ -930,12 +1026,33 @@ class ConversationOrchestrator:
         else:
             reply = templates.clarify_delivery(lang)
 
+        turn_trace: dict[str, Any] = {
+            "language": lang,
+            "intent_detected": match.intent,
+            "decision_source": resolution_source,
+            "proposed_action": match.intent if match.intent in {"reattempt", "address_update", "prepaid", "rto"} else None,
+            "confirmation_status": "required_pending" if conversation.state == "awaiting_confirmation" else "not_applicable",
+            "validated_date": str(conversation.pending_payload_json.get("date"))
+            if isinstance(conversation.pending_payload_json, dict) and conversation.pending_payload_json.get("date")
+            else None,
+            "validated_slot": str(conversation.pending_payload_json.get("slot"))
+            if isinstance(conversation.pending_payload_json, dict) and conversation.pending_payload_json.get("slot")
+            else None,
+            "pincode_validation": "valid" if match.intent == "address_update" else "not_applicable",
+            "serviceability_result": "serviceable" if match.intent == "address_update" else "not_applicable",
+            "brand_policy_restriction": "allowed",
+            "human_takeover_active": conversation.assigned_mode == "human",
+            "tms_sync_result": "awaiting_customer_confirmation" if conversation.state == "awaiting_confirmation" else "not_executed",
+            "duplicate_protection": "not_needed",
+            "estimated_cost_inr": locals().get("turn_ai_cost", 0.0),
+        }
         self._save_message(
             conversation,
             sender="agent",
             text=reply,
             intent_detected=match.intent,
             resolution_source=resolution_source,
+            decision_trace=turn_trace,
         )
         self.db.commit()
         return [reply]

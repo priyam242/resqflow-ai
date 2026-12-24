@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..config import get_gemini_runtime_status, get_settings
@@ -48,6 +48,7 @@ from ..schemas.tms import (
 from ..services.ndr_ingestion import upsert_ndr_event
 from ..services.reminders import process_no_reply_reminders
 from ..services.scheduler import run_maintenance_cycle
+from ..services.telemetry import build_integrations_health_report
 from ..tms.client import PincodeNotServiceableError, TmsClient, TmsClientError
 
 logger = get_safe_logger(__name__)
@@ -228,9 +229,76 @@ def get_ops_metrics(
         "human": 0,
         "template": 0,
     }
+    responded_conv_ids: set[str] = set()
     for m in messages:
+        if m.sender == "customer":
+            responded_conv_ids.add(m.conversation_id)
         if m.sender in {"agent", "ops"} and m.resolution_source in gate_breakdown:
             gate_breakdown[m.resolution_source] += 1
+
+    customer_responded_count = len(responded_conv_ids)
+    successful_llm_replies_count = gate_breakdown["llm"]
+    human_intervention_rate_pct = (
+        round((human_escalated_count / total_shipments) * 100.0, 2) if total_shipments else None
+    )
+
+    idem_stmt = select(TmsIdempotencyRecord).where(
+        TmsIdempotencyRecord.status.in_(["succeeded", "reconciled"])
+    )
+    if tenant_key_hash:
+        idem_stmt = idem_stmt.where(
+            TmsIdempotencyRecord.logical_action_key.like(f"{tenant_key_hash}:%")
+        )
+    succeeded_idem_rows = db.scalars(idem_stmt).all()
+    tms_write_success_shipments = len(
+        {
+            (r.logical_action_key.split(":", 2)[0], r.awb)
+            for r in succeeded_idem_rows
+            if r.action_type != "opt_out"
+        }
+    )
+
+    # Eligible at-risk cohort: shipments not already resolved/opted-out/rto OR all open/escalated
+    at_risk_shipments = sum(
+        1
+        for s in shipments
+        if not s.opted_out
+        and s.status not in {"rto_confirmed", "reattempt_scheduled", "address_updated", "prepaid_link_sent"}
+    )
+    rto_exposure_inr_low = at_risk_shipments * 150 if total_shipments > 0 else None
+    rto_exposure_inr_high = at_risk_shipments * 200 if total_shipments > 0 else None
+
+    # Breakdowns computed across full dataset (independent of UI pagination/slice)
+    ist_tz = ZoneInfo("Asia/Kolkata")
+    status_breakdown: dict[str, int] = {}
+    reason_breakdown: dict[str, int] = {}
+    language_breakdown: dict[str, int] = {}
+    trend_buckets: dict[str, dict[str, int]] = {}
+
+    ship_by_id = {s.id: s for s in shipments}
+    for s in shipments:
+        st_key = s.status or "open"
+        status_breakdown[st_key] = status_breakdown.get(st_key, 0) + 1
+        rs_key = s.reason_code or "UNKNOWN"
+        reason_breakdown[rs_key] = reason_breakdown.get(rs_key, 0) + 1
+
+    for c in conversations:
+        lg_key = c.language or "en"
+        language_breakdown[lg_key] = language_breakdown.get(lg_key, 0) + 1
+        if c.started_at:
+            dt = c.started_at if c.started_at.tzinfo else c.started_at.replace(tzinfo=timezone.utc)
+            day_str = dt.astimezone(ist_tz).date().isoformat()
+            bucket = trend_buckets.setdefault(day_str, {"received": 0, "actioned": 0, "rto": 0})
+            bucket["received"] += 1
+            if c.resolved_outcome in actioned_outcomes:
+                bucket["actioned"] += 1
+            elif c.resolved_outcome == "rto":
+                bucket["rto"] += 1
+
+    activity_trend = [
+        {"date": d, **trend_buckets[d]}
+        for d in sorted(trend_buckets.keys())
+    ]
 
     actioned_pct = (
         round((actioned_count / total_shipments) * 100.0, 2) if total_shipments else None
@@ -242,12 +310,14 @@ def get_ops_metrics(
     return {
         "total_shipments": total_shipments,
         "contacted_count": contacted_count,
+        "customer_responded_count": customer_responded_count,
         "resolved_count": resolved_count,
         "actioned_count": actioned_count,
         "actioned_pct": actioned_pct,
         "scheduled_reattempts_count": scheduled_reattempts_count,
         "address_updates_count": address_updates_count,
         "prepaid_conversions_count": prepaid_conversions_count,
+        "tms_write_success_count": tms_write_success_shipments,
         # Confirmed physical delivery / rescued shipment data requires downstream delivery evidence.
         "confirmed_deliveries_count": None,
         "confirmed_delivery_rate_pct": None,
@@ -256,17 +326,35 @@ def get_ops_metrics(
         "rto_count": rto_count,
         "opted_out_count": opted_out_count,
         "human_escalated_count": human_escalated_count,
+        "human_intervention_rate_pct": human_intervention_rate_pct,
         "contact_rate_pct": contact_rate_pct,
         "median_time_to_resolve_minutes": median_resolve_min,
         "total_llm_calls": total_llm_calls,
+        "successful_llm_replies_count": successful_llm_replies_count,
         "total_estimated_cost_inr": total_cost_inr,
         "cost_per_actioned_shipment_inr": cost_per_actioned,
         "cost_per_confirmed_rescued_shipment_inr": None,
         "cost_per_rescued_shipment_inr": None,
         "estimated_ai_cost_note": "Estimated Gemini API token cost per actioned intent only; excludes messaging, compute, and ops desk cost.",
+        "rto_exposure_eligible_count": at_risk_shipments,
+        "rto_exposure_inr_low": rto_exposure_inr_low,
+        "rto_exposure_inr_high": rto_exposure_inr_high,
+        "rto_exposure_note": "Hypothetical at-risk RTO cost exposure (INR 150-200/shipment assumption for unresolved eligible NDRs); not realized savings.",
         "under_inr_10_threshold": None,
         "inr_10_target_status": "UNVERIFIED_NO_CONFIRMED_DELIVERY_OR_OPS_COST",
         "gate_breakdown": gate_breakdown,
+        "status_breakdown": status_breakdown,
+        "reason_breakdown": reason_breakdown,
+        "language_breakdown": language_breakdown,
+        "activity_trend": activity_trend,
+        "recovery_milestones": {
+            "ndr_received": total_shipments,
+            "customer_contacted": contacted_count,
+            "customer_responded": customer_responded_count,
+            "recovery_action_confirmed": actioned_count,
+            "tms_write_successful": tms_write_success_shipments,
+            "physical_delivery_confirmed": None,
+        },
     }
 
 
@@ -316,11 +404,26 @@ def list_ops_conversations(
     stmt = stmt.order_by(Conversation.updated_at.desc())
     rows = db.execute(stmt).all()
 
+    conv_ids = [conv.id for conv, _ in rows]
+    last_msg_by_conv: dict[str, Message] = {}
+    if conv_ids:
+        # Batch query latest message per conversation (eliminates N+1 query overhead at 2,000+ rows).
+        chunk_size = 500
+        for i in range(0, len(conv_ids), chunk_size):
+            chunk = conv_ids[i : i + chunk_size]
+            latest_id_rows = db.scalars(
+                select(func.max(Message.id))
+                .where(Message.conversation_id.in_(chunk))
+                .group_by(Message.conversation_id)
+            ).all()
+            if latest_id_rows:
+                msgs = db.scalars(select(Message).where(Message.id.in_(latest_id_rows))).all()
+                for m in msgs:
+                    last_msg_by_conv[m.conversation_id] = m
+
     results: list[dict[str, Any]] = []
     for conv, ship in rows:
-        last_msg = db.scalar(
-            select(Message).where(Message.conversation_id == conv.id).order_by(Message.id.desc())
-        )
+        last_msg = last_msg_by_conv.get(conv.id)
         results.append(
             {
                 "id": conv.id,
@@ -376,6 +479,20 @@ def get_ops_conversation_detail(
         .order_by(TmsIdempotencyRecord.id.asc())
     ).all()
 
+    trace_by_msg_id: dict[int, dict[str, Any]] = {}
+    visible_timeline: list[ShipmentTimelineEvent] = []
+    for ev in timeline:
+        if ev.event_type == "ai_decision_trace" and isinstance(ev.metadata_json, dict):
+            mid = ev.metadata_json.get("message_id")
+            if isinstance(mid, int):
+                trace_by_msg_id[mid] = {
+                    k: v
+                    for k, v in ev.metadata_json.items()
+                    if k != "message_id" and v is not None
+                }
+            continue
+        visible_timeline.append(ev)
+
     return {
         "conversation": {
             "id": conv.id,
@@ -400,6 +517,7 @@ def get_ops_conversation_detail(
                 "intent_detected": m.intent_detected,
                 "resolution_source": m.resolution_source,
                 "created_at": m.created_at.isoformat() if m.created_at else None,
+                "decision_explanation": trace_by_msg_id.get(m.id),
             }
             for m in messages
         ],
@@ -412,7 +530,7 @@ def get_ops_conversation_detail(
                 "metadata": ev.metadata_json,
                 "created_at": ev.created_at.isoformat() if ev.created_at else None,
             }
-            for ev in timeline
+            for ev in visible_timeline
         ],
         "idempotency_records": [
             {
@@ -593,7 +711,11 @@ async def trigger_maintenance(
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Run one guarded maintenance cycle (reminders, NDR polling, and pending STOP retries)."""
-    return await run_maintenance_cycle(db, reminder_delay_minutes=delay_minutes)
+    return await run_maintenance_cycle(
+        db,
+        reminder_delay_minutes=delay_minutes,
+        trigger_source="manual_ops_trigger",
+    )
 
 
 @router.post("/conversations/{conversation_id}/voice-call")
@@ -876,6 +998,28 @@ def upsert_brand_config(
         "allowed_actions": cfg.allowed_actions_json,
         "languages": cfg.languages_json,
     }
+
+
+@router.get("/integrations/health")
+def get_integrations_health(
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Return authenticated, secret-free runtime observability across DB, Gemini, TMS, and Scheduler."""
+    settings = get_settings()
+    gemini_info = get_gemini_runtime_status(settings)
+    db_url = settings.DATABASE_URL.strip().lower()
+    if not db_url or db_url.startswith("sqlite:"):
+        db_dialect = "sqlite"
+    elif db_url.startswith("postgres"):
+        db_dialect = "postgresql"
+    else:
+        db_dialect = "other"
+    return build_integrations_health_report(
+        db,
+        settings=settings,
+        gemini_info=gemini_info,
+        db_dialect=db_dialect,
+    )
 
 
 @router.get("/runtime-status")

@@ -181,6 +181,10 @@ async def create_eval_conversation(
             shipment_data = await tms_client.get_shipment(clean_awb)
             ndr_event = _build_ndr_event_from_shipment(clean_awb, shipment_data)
     except TmsClientError as exc:
+        try:
+            db.commit()
+        except Exception:  # noqa: BLE001
+            db.rollback()
         logger.warning(
             "Eval conversation init TMS error for awb=%s type=%s",
             clean_awb,

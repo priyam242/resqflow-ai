@@ -221,14 +221,14 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
             </p>
 
             <form onSubmit={handleSubmit} className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
+              <div className="min-w-0">
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
                   Primary Cue Signal
                 </label>
                 <select
                   value={primaryCue}
                   onChange={(e) => setPrimaryCue(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  className="mt-1 w-full min-w-0 truncate rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   {cueChoices.map((c) => (
                     <option key={c} value={c}>
@@ -238,14 +238,14 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
                 </select>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
                   Secondary Cue Signal (Optional)
                 </label>
                 <select
                   value={secondaryCue}
                   onChange={(e) => setSecondaryCue(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  className="mt-1 w-full min-w-0 truncate rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   <option value="">None</option>
                   {cueChoices.map((c) => (
@@ -256,14 +256,14 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
                 </select>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
                   Language
                 </label>
                 <select
                   value={language}
                   onChange={(e) => setLanguage(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  className="mt-1 w-full min-w-0 truncate rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   <option value="en">English</option>
                   <option value="hi">Hindi</option>
@@ -272,14 +272,14 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
                 </select>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
                   Target Intent
                 </label>
                 <select
                   value={intent}
                   onChange={(e) => setIntent(e.target.value as "reattempt" | "prepaid" | "rto")}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  className="mt-1 w-full min-w-0 truncate rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   <option value="reattempt">Reattempt Delivery</option>
                   <option value="prepaid">Switch to Prepaid</option>

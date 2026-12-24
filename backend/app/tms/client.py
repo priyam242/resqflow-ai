@@ -22,6 +22,7 @@ from ..config import get_settings
 from ..models.shipment import Shipment, ShipmentTimelineEvent
 from ..models.idempotency import TmsIdempotencyRecord
 from ..safety.pii import get_safe_logger, redact_dict
+from ..services.telemetry import record_integration_event
 from ..schemas.tms import (
     AddressUpdateRequest,
     NdrEventPayload,
@@ -260,6 +261,9 @@ class TmsClient:
         extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         last_error: Exception | None = None
+        retries_used = 0
+        t0 = time.perf_counter()
+        is_read = method.upper() == "GET"
         for attempt in range(self.max_attempts):
             try:
                 response = await self._request_once(
@@ -273,14 +277,34 @@ class TmsClient:
                 last_error = exc
                 logger.warning("TMS timeout on %s %s (attempt %s)", method, path, attempt + 1)
                 if attempt + 1 >= self.max_attempts:
+                    if is_read:
+                        record_integration_event(
+                            self.db,
+                            subsystem="tms_read",
+                            status="failed",
+                            duration_ms=(time.perf_counter() - t0) * 1000.0,
+                            error_category="TmsTimeoutError",
+                            retry_increment=retries_used,
+                        )
                     raise TmsTimeoutError(f"TMS request timed out after {self.max_attempts} attempts") from exc
+                retries_used += 1
                 await self._sleep(self._backoff_with_jitter(attempt))
                 continue
             except httpx.TransportError as exc:
                 last_error = exc
                 logger.warning("TMS transport error on %s %s (attempt %s)", method, path, attempt + 1)
                 if attempt + 1 >= self.max_attempts:
+                    if is_read:
+                        record_integration_event(
+                            self.db,
+                            subsystem="tms_read",
+                            status="failed",
+                            duration_ms=(time.perf_counter() - t0) * 1000.0,
+                            error_category=type(exc).__name__,
+                            retry_increment=retries_used,
+                        )
                     raise TmsTransientError(f"Transport failure after {self.max_attempts} attempts") from exc
+                retries_used += 1
                 await self._sleep(self._backoff_with_jitter(attempt))
                 continue
 
@@ -288,22 +312,60 @@ class TmsClient:
                 wait_seconds = _parse_retry_after(response.headers.get("Retry-After"))
                 logger.warning("TMS rate limit 429 on %s %s; waiting %.2fs", method, path, wait_seconds)
                 if attempt + 1 >= self.max_attempts:
+                    if is_read:
+                        record_integration_event(
+                            self.db,
+                            subsystem="tms_read",
+                            status="rate_limited",
+                            duration_ms=(time.perf_counter() - t0) * 1000.0,
+                            error_category="http_429",
+                            rate_limited=True,
+                            retry_increment=retries_used,
+                        )
                     raise TmsTransientError("TMS rate limit 429 persisted after retries.")
+                retries_used += 1
                 await self._sleep(wait_seconds)
                 continue
 
             if response.status_code in _TRANSIENT_STATUS_CODES:
                 logger.warning("TMS transient HTTP %s on %s %s", response.status_code, method, path)
                 if attempt + 1 >= self.max_attempts:
+                    if is_read:
+                        record_integration_event(
+                            self.db,
+                            subsystem="tms_read",
+                            status="failed",
+                            duration_ms=(time.perf_counter() - t0) * 1000.0,
+                            error_category=f"http_{response.status_code}",
+                            retry_increment=retries_used,
+                        )
                     raise TmsTransientError(
                         f"TMS returned HTTP {response.status_code} after retries."
                     )
+                retries_used += 1
                 await self._sleep(self._backoff_with_jitter(attempt))
                 continue
 
             if 400 <= response.status_code < 500:
+                if is_read:
+                    record_integration_event(
+                        self.db,
+                        subsystem="tms_read",
+                        status="failed",
+                        duration_ms=(time.perf_counter() - t0) * 1000.0,
+                        error_category=f"http_{response.status_code}",
+                        retry_increment=retries_used,
+                    )
                 raise TmsPermanentError(response.status_code, response.text[:200])
 
+            if is_read:
+                record_integration_event(
+                    self.db,
+                    subsystem="tms_read",
+                    status="healthy",
+                    duration_ms=(time.perf_counter() - t0) * 1000.0,
+                    retry_increment=retries_used,
+                )
             return response.json() if response.content else {}
 
         raise TmsTransientError(f"Request failed: {last_error}")
@@ -410,12 +472,26 @@ class TmsClient:
         reconcile_fn: Callable[[dict[str, Any], dict[str, Any]], bool],
     ) -> dict[str, Any] | None:
         """Inspect GET /v1/shipments/{awb} to detect succeeded writes whose response dropped."""
+        t0 = time.perf_counter()
         try:
             shipment_data = await self.get_shipment(awb)
-        except TmsClientError:
+        except TmsClientError as exc:
+            record_integration_event(
+                self.db,
+                subsystem="tms_reconcile",
+                status="failed",
+                duration_ms=(time.perf_counter() - t0) * 1000.0,
+                error_category=type(exc).__name__,
+            )
             return None
 
         if reconcile_fn(shipment_data, payload):
+            record_integration_event(
+                self.db,
+                subsystem="tms_reconcile",
+                status="healthy",
+                duration_ms=(time.perf_counter() - t0) * 1000.0,
+            )
             return shipment_data
         return None
 
@@ -507,6 +583,8 @@ class TmsClient:
 
             headers = {"Idempotency-Key": record.idempotency_key}
             last_error: Exception | None = None
+            write_t0 = time.perf_counter()
+            write_retries = 0
 
             for attempt in range(self.max_attempts):
                 record.attempt_count += 1
@@ -527,6 +605,14 @@ class TmsClient:
                     if reconciled is not None:
                         record.status = "reconciled"
                         record.response_json = {"reconciled": True, "awb": awb, "shipment": redact_dict(reconciled)}
+                        record_integration_event(
+                            self.db,
+                            subsystem="tms_write",
+                            status="healthy",
+                            duration_ms=(time.perf_counter() - write_t0) * 1000.0,
+                            retry_increment=write_retries,
+                            details={"last_action_type": action_type, "reconciled": True},
+                        )
                         self.db.commit()
                         self._append_timeline(
                             awb,
@@ -538,6 +624,16 @@ class TmsClient:
                         return record.response_json
 
                     if attempt + 1 >= self.max_attempts:
+                        record_integration_event(
+                            self.db,
+                            subsystem="tms_write",
+                            status="failed",
+                            duration_ms=(time.perf_counter() - write_t0) * 1000.0,
+                            error_category="TmsTimeoutError" if isinstance(exc, httpx.TimeoutException) else type(exc).__name__,
+                            retry_increment=write_retries,
+                            details={"last_action_type": action_type},
+                            commit=True,
+                        )
                         if isinstance(exc, httpx.TimeoutException):
                             raise TmsTimeoutError(
                                 f"TMS write {action_type} timed out after {self.max_attempts} attempts."
@@ -545,13 +641,26 @@ class TmsClient:
                         raise TmsTransientError(
                             f"TMS write {action_type} failed after {self.max_attempts} attempts."
                         ) from exc
+                    write_retries += 1
                     await self._sleep(self.base_backoff_seconds * (2**attempt))
                     continue
 
                 if response.status_code == 429:
                     wait_seconds = _parse_retry_after(response.headers.get("Retry-After"))
                     if attempt + 1 >= self.max_attempts:
+                        record_integration_event(
+                            self.db,
+                            subsystem="tms_write",
+                            status="rate_limited",
+                            duration_ms=(time.perf_counter() - write_t0) * 1000.0,
+                            error_category="http_429",
+                            rate_limited=True,
+                            retry_increment=write_retries,
+                            details={"last_action_type": action_type},
+                            commit=True,
+                        )
                         raise TmsTransientError("TMS write rate limited (429) after retries.")
+                    write_retries += 1
                     await self._sleep(wait_seconds)
                     continue
 
@@ -561,6 +670,14 @@ class TmsClient:
                         record.status = "reconciled"
                         record.http_status = response.status_code
                         record.response_json = {"reconciled": True, "awb": awb, "shipment": redact_dict(reconciled)}
+                        record_integration_event(
+                            self.db,
+                            subsystem="tms_write",
+                            status="healthy",
+                            duration_ms=(time.perf_counter() - write_t0) * 1000.0,
+                            retry_increment=write_retries,
+                            details={"last_action_type": action_type, "reconciled": True},
+                        )
                         self.db.commit()
                         self._append_timeline(
                             awb,
@@ -572,15 +689,35 @@ class TmsClient:
                         return record.response_json
 
                     if attempt + 1 >= self.max_attempts:
+                        record_integration_event(
+                            self.db,
+                            subsystem="tms_write",
+                            status="failed",
+                            duration_ms=(time.perf_counter() - write_t0) * 1000.0,
+                            error_category=f"http_{response.status_code}",
+                            retry_increment=write_retries,
+                            details={"last_action_type": action_type},
+                            commit=True,
+                        )
                         raise TmsTransientError(
                             f"TMS write {action_type} returned HTTP {response.status_code} after retries."
                         )
+                    write_retries += 1
                     await self._sleep(self.base_backoff_seconds * (2**attempt))
                     continue
 
                 if 400 <= response.status_code < 500:
                     record.status = "failed_permanent"
                     record.http_status = response.status_code
+                    record_integration_event(
+                        self.db,
+                        subsystem="tms_write",
+                        status="failed",
+                        duration_ms=(time.perf_counter() - write_t0) * 1000.0,
+                        error_category=f"http_{response.status_code}",
+                        retry_increment=write_retries,
+                        details={"last_action_type": action_type},
+                    )
                     self.db.commit()
                     raise TmsPermanentError(response.status_code, response.text[:200])
 
@@ -588,6 +725,14 @@ class TmsClient:
                 record.status = "succeeded"
                 record.http_status = response.status_code
                 record.response_json = redact_dict(parsed_body)
+                record_integration_event(
+                    self.db,
+                    subsystem="tms_write",
+                    status="healthy",
+                    duration_ms=(time.perf_counter() - write_t0) * 1000.0,
+                    retry_increment=write_retries,
+                    details={"last_action_type": action_type},
+                )
                 self.db.commit()
                 self._append_timeline(
                     awb,

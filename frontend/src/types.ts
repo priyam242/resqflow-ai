@@ -19,12 +19,14 @@ export interface RuntimeStatusResponse {
 export interface OpsMetrics {
   total_shipments: number;
   contacted_count: number;
+  customer_responded_count?: number;
   resolved_count: number;
   actioned_count: number;
   actioned_pct: number | null;
   scheduled_reattempts_count?: number;
   address_updates_count?: number;
   prepaid_conversions_count?: number;
+  tms_write_success_count?: number;
   confirmed_deliveries_count: number | null;
   confirmed_delivery_rate_pct: number | null;
   rescued_count: number | null;
@@ -32,17 +34,35 @@ export interface OpsMetrics {
   rto_count: number;
   opted_out_count: number;
   human_escalated_count: number;
+  human_intervention_rate_pct?: number | null;
   contact_rate_pct: number | null;
   median_time_to_resolve_minutes: number | null;
   total_llm_calls: number;
+  successful_llm_replies_count?: number;
   total_estimated_cost_inr: number;
   cost_per_actioned_shipment_inr?: number | null;
   cost_per_rescued_shipment_inr: number | null;
   cost_per_confirmed_rescued_shipment_inr?: number | null;
   estimated_ai_cost_note?: string;
+  rto_exposure_eligible_count?: number;
+  rto_exposure_inr_low?: number | null;
+  rto_exposure_inr_high?: number | null;
+  rto_exposure_note?: string;
   under_inr_10_threshold: boolean | null;
   inr_10_target_status?: string;
   gate_breakdown: Record<string, number>;
+  status_breakdown?: Record<string, number>;
+  reason_breakdown?: Record<string, number>;
+  language_breakdown?: Record<string, number>;
+  activity_trend?: Array<{ date: string; received: number; actioned: number; rto: number }>;
+  recovery_milestones?: {
+    ndr_received: number;
+    customer_contacted: number;
+    customer_responded: number;
+    recovery_action_confirmed: number;
+    tms_write_successful: number;
+    physical_delivery_confirmed: number | null;
+  };
 }
 
 export interface ConversationSummary {
@@ -67,6 +87,23 @@ export interface ConversationSummary {
   updated_at: string | null;
 }
 
+export interface DecisionExplanation {
+  language?: string | null;
+  intent_detected?: string | null;
+  decision_source?: string | null;
+  proposed_action?: string | null;
+  confirmation_status?: string | null;
+  validated_date?: string | null;
+  validated_slot?: string | null;
+  pincode_validation?: string | null;
+  serviceability_result?: string | null;
+  brand_policy_restriction?: string | null;
+  human_takeover_active?: boolean;
+  tms_sync_result?: string | null;
+  duplicate_protection?: string | null;
+  estimated_cost_inr?: number | null;
+}
+
 export interface ChatMessage {
   id: number;
   sender: string;
@@ -74,6 +111,105 @@ export interface ChatMessage {
   intent_detected: string | null;
   resolution_source: string | null;
   created_at: string | null;
+  decision_explanation?: DecisionExplanation | null;
+}
+
+export interface IntegrationsHealthResponse {
+  checked_at: string;
+  is_demo?: boolean;
+  database: {
+    provider: string;
+    dialect: string;
+    configured: boolean;
+    connected: boolean;
+    status: string;
+    latency_ms: number | null;
+    last_verified_at: string | null;
+    error_category: string | null;
+  };
+  gemini: {
+    configured: boolean;
+    model: string | null;
+    model_source: string | null;
+    status: string;
+    stale: boolean;
+    last_attempted_at: string | null;
+    last_success_at: string | null;
+    last_failure_at: string | null;
+    total_recorded_attempts: number;
+    successful_calls: number;
+    failed_calls: number;
+    rate_limited_calls: number;
+    fallback_invocations_db: number;
+    successful_ai_replies_db: number;
+    estimated_cost_inr: number;
+    last_error_category: string | null;
+    telemetry_note: string;
+  };
+  tms: {
+    base_url_configured: boolean;
+    default_tenant_key_configured: boolean;
+    per_request_judge_keys_supported: boolean;
+    read_connectivity: {
+      status: string;
+      stale: boolean;
+      last_success_at: string | null;
+      last_attempt_at: string | null;
+      recent_failures: number;
+      retry_count: number;
+      last_rate_limit_at: string | null;
+      last_error_category: string | null;
+    };
+    write_connectivity: {
+      status: string;
+      stale: boolean;
+      last_success_at: string | null;
+      last_attempt_at: string | null;
+      persisted_succeeded_writes: number;
+      persisted_failed_or_pending_writes: number;
+      recent_failures: number;
+      retry_count: number;
+      last_rate_limit_at: string | null;
+      last_error_category: string | null;
+    };
+    reconciliation: {
+      status: string;
+      stale: boolean;
+      last_success_at: string | null;
+      persisted_reconciled_count: number;
+    };
+  };
+  scheduler: {
+    automation_method: string;
+    internal_worker_enabled: boolean;
+    internal_worker_status: string;
+    external_trigger_configured: boolean;
+    configured_schedule: string;
+    status: string;
+    stale: boolean;
+    last_request_at: string | null;
+    last_success_at: string | null;
+    last_duration_ms: number | null;
+    last_trigger_source: string;
+    last_error_category: string | null;
+    concurrency_mode: string;
+    last_counts: {
+      ndrs_fetched: number | null;
+      new_ndrs: number | null;
+      existing_ndrs: number | null;
+      outreach_started: number | null;
+      reminders_sent: number | null;
+      human_escalations: number | null;
+      failures: number | null;
+    };
+  };
+  ingestion: {
+    mode: string;
+    polling_status: string;
+    last_successful_polling_at: string | null;
+    webhook_enabled: boolean;
+    webhook_status: string;
+  };
 }
 
 export interface TimelineEvent {

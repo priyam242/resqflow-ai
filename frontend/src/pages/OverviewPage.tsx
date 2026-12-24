@@ -4,15 +4,16 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Clock,
+  IndianRupee,
   Info,
   Package,
   RotateCcw,
+  TrendingUp,
   UserCog,
   Users,
 } from "lucide-react";
 import type { ConversationSummary, OpsMetrics } from "../types";
 import {
-  SOURCE_BADGE,
   formatLanguageLabel,
   formatReasonLabel,
   formatRelativeTime,
@@ -21,6 +22,13 @@ import {
 import { Badge } from "../components/ui/Badge";
 import { KpiCard } from "../components/ui/KpiCard";
 import { DashboardSkeleton } from "../components/ui/Skeleton";
+import {
+  ActivityTrendLineChart,
+  DecisionSourceChart,
+  HorizontalBarSvgChart,
+  ShipmentStatusDonut,
+  buildLanguageAndReasonSeries,
+} from "../components/charts/AnalyticsCharts";
 
 interface OverviewPageProps {
   metrics: OpsMetrics | null;
@@ -30,18 +38,16 @@ interface OverviewPageProps {
   onNavigateEval: () => void;
 }
 
-function countBy(
+function fallbackCounts(
   items: ConversationSummary[],
   keyFn: (c: ConversationSummary) => string
-): Array<{ label: string; count: number }> {
+): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const item of items) {
     const k = keyFn(item);
     counts[k] = (counts[k] || 0) + 1;
   }
-  return Object.entries(counts)
-    .map(([label, count]) => ({ label, count }))
-    .sort((a, b) => b.count - a.count);
+  return counts;
 }
 
 export const OverviewPage: React.FC<OverviewPageProps> = ({
@@ -51,24 +57,52 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   onOpenShipment,
   onNavigateEval,
 }) => {
-  const reasonDist = useMemo(
-    () => countBy(allConversations, (c) => formatReasonLabel(c.reason_code)),
-    [allConversations]
+  const statusBreakdown = useMemo(
+    () =>
+      metrics?.status_breakdown ??
+      fallbackCounts(allConversations, (c) => c.shipment_status || "open"),
+    [metrics?.status_breakdown, allConversations]
   );
-  const statusDist = useMemo(
-    () => countBy(allConversations, (c) => (c.shipment_status || "open").replace(/_/g, " ")),
-    [allConversations]
+
+  const reasonBreakdown = useMemo(
+    () =>
+      metrics?.reason_breakdown ??
+      fallbackCounts(allConversations, (c) => c.reason_code || "UNKNOWN"),
+    [metrics?.reason_breakdown, allConversations]
   );
-  const langDist = useMemo(
-    () => countBy(allConversations, (c) => formatLanguageLabel(c.language)),
-    [allConversations]
+
+  const languageBreakdown = useMemo(
+    () =>
+      metrics?.language_breakdown ??
+      fallbackCounts(allConversations, (c) => c.language || "en"),
+    [metrics?.language_breakdown, allConversations]
+  );
+
+  const { reasonItems, langItems } = useMemo(
+    () => buildLanguageAndReasonSeries(reasonBreakdown, languageBreakdown),
+    [reasonBreakdown, languageBreakdown]
   );
 
   if (!metrics) {
     return <DashboardSkeleton />;
   }
 
-  const totalSample = allConversations.length;
+  const milestones = metrics.recovery_milestones || {
+    ndr_received: metrics.total_shipments,
+    customer_contacted: metrics.contacted_count,
+    customer_responded: metrics.customer_responded_count ?? 0,
+    recovery_action_confirmed: metrics.actioned_count,
+    tms_write_successful: metrics.tms_write_success_count ?? metrics.actioned_count,
+    physical_delivery_confirmed: metrics.confirmed_deliveries_count,
+  };
+
+  const humanRate =
+    metrics.human_intervention_rate_pct !== null &&
+    metrics.human_intervention_rate_pct !== undefined
+      ? `${metrics.human_intervention_rate_pct}%`
+      : metrics.total_shipments > 0
+      ? `${((metrics.human_escalated_count / metrics.total_shipments) * 100).toFixed(1)}%`
+      : "N/A";
 
   return (
     <div className="space-y-5">
@@ -88,7 +122,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         <button
           type="button"
           onClick={onNavigateEval}
-          className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+          className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-indigo-400"
         >
           <span>View Offline 300-Conv Eval</span>
           <ArrowUpRight className="h-3.5 w-3.5" />
@@ -108,11 +142,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         <KpiCard
           title="Customers Contacted"
           value={metrics.contacted_count}
-          unit={
-            metrics.contact_rate_pct !== null ? `(${metrics.contact_rate_pct}%)` : undefined
-          }
-          subtitle={`Out of ${metrics.total_shipments} ingested`}
-          tooltip="Distinct failed shipments with at least one outreach conversation."
+          unit={metrics.contact_rate_pct !== null ? `(${metrics.contact_rate_pct}%)` : undefined}
+          subtitle={`${metrics.customer_responded_count ?? "N/A"} responded`}
+          tooltip="Distinct failed shipments with at least one outreach conversation and customer reply count."
           icon={Users}
           accentClass="text-indigo-600 dark:text-indigo-400"
         />
@@ -141,7 +173,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           accentClass="text-indigo-600 dark:text-indigo-400"
         />
         <KpiCard
-          title="RTO Confirmed"
+          title="Confirmed RTO"
           value={metrics.rto_count}
           subtitle={`${metrics.opted_out_count} opted out (STOP)`}
           tooltip="Shipments explicitly confirmed by customers for return-to-origin."
@@ -149,137 +181,159 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           accentClass="text-red-600 dark:text-red-400"
         />
         <KpiCard
-          title="Human Escalations"
+          title="Human Intervention"
           value={metrics.human_escalated_count}
-          subtitle="Active human operator queue"
-          tooltip="Conversations currently assigned to Human Operations."
+          unit={humanRate !== "N/A" ? `(${humanRate})` : undefined}
+          subtitle="Assigned to Human Ops"
+          tooltip="Share of ingested shipments currently routed to Human Operations takeover or abuse escalation."
           icon={UserCog}
           accentClass="text-amber-600 dark:text-amber-400"
         />
       </div>
 
-      {/* Distributions from Live Shipments */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        {[
-          { title: "NDR Reason Distribution", rows: reasonDist, bar: "bg-indigo-600" },
-          { title: "Shipment Status Breakdown", rows: statusDist, bar: "bg-emerald-600" },
-          { title: "Language Distribution", rows: langDist, bar: "bg-slate-700 dark:bg-slate-400" },
-        ].map((panel) => (
-          <div
-            key={panel.title}
-            className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                {panel.title}
-              </h2>
-              <span className="text-[11px] text-slate-400">
-                {totalSample} loaded
-              </span>
-            </div>
-            {panel.rows.length === 0 ? (
-              <p className="mt-6 text-center text-xs text-slate-400">No live records loaded yet.</p>
-            ) : (
-              <div className="mt-3.5 space-y-2.5">
-                {panel.rows.map((row) => {
-                  const pct = totalSample > 0 ? Math.round((row.count / totalSample) * 100) : 0;
-                  return (
-                    <div key={row.label} className="space-y-1 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-medium text-slate-700 dark:text-slate-200">
-                          {row.label}
-                        </span>
-                        <span className="shrink-0 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                          {row.count} ({pct}%)
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-                        <div
-                          className={`h-full rounded-full ${panel.bar}`}
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-
-      {/* Live Gate Usage + Data Separation Comparison */}
+      {/* Section 6: Business Impact, Cost Assumption & Recovery Milestones */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-5">
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-5">
           <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 dark:border-slate-800">
             <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-              <Activity className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span>Live Reply Source Split (DB)</span>
+              <IndianRupee className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+              <span>Business Impact &amp; Cost Assumption</span>
             </h2>
-            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              Agent &amp; Ops replies only
+            <Badge tone="amber">Assumption Range</Badge>
+          </div>
+
+          <div className="mt-3 space-y-3 text-xs">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/50">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Potential RTO Cost Exposure (Unresolved Eligible Cohort:{" "}
+                {metrics.rto_exposure_eligible_count ?? "N/A"})
+              </div>
+              <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-white">
+                {metrics.rto_exposure_inr_low !== null &&
+                metrics.rto_exposure_inr_low !== undefined &&
+                metrics.rto_exposure_inr_high !== null &&
+                metrics.rto_exposure_inr_high !== undefined
+                  ? `₹${metrics.rto_exposure_inr_low.toLocaleString()} – ₹${metrics.rto_exposure_inr_high.toLocaleString()}`
+                  : "N/A"}
+              </div>
+              <p className="mt-1 text-[11px] leading-4 text-slate-500 dark:text-slate-400">
+                Hypothetical range at INR 150–200 per at-risk RTO shipment (challenge brief
+                assumption). <strong>Not</strong> reported as realized savings or ROI.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-800/50">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Est. AI Cost / Actioned
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900 dark:text-white">
+                  {metrics.cost_per_actioned_shipment_inr !== null &&
+                  metrics.cost_per_actioned_shipment_inr !== undefined
+                    ? `₹${metrics.cost_per_actioned_shipment_inr}`
+                    : "N/A"}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  Total ₹{metrics.total_estimated_cost_inr} ({metrics.total_llm_calls} LLM calls)
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-800/50">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Confirmed Deliveries
+                </div>
+                <div className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
+                  {metrics.confirmed_deliveries_count ?? "N/A"}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  Scheduled actions != delivered
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-7">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 dark:border-slate-800">
+            <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              <TrendingUp className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>Recovery Cohort Milestones</span>
+            </h2>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Independent stage totals
             </span>
           </div>
+
           <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-            {Object.entries(metrics.gate_breakdown).map(([src, cnt]) => (
+            {[
+              { label: "1. NDR Received", value: milestones.ndr_received, note: "Ingested shipments" },
+              { label: "2. Customer Contacted", value: milestones.customer_contacted, note: "Initial outreach sent" },
+              { label: "3. Customer Responded", value: milestones.customer_responded, note: "At least 1 customer reply" },
+              { label: "4. Action Confirmed", value: milestones.recovery_action_confirmed, note: "Reattempt / Address / Prepaid" },
+              { label: "5. TMS Write Succeeded", value: milestones.tms_write_successful, note: "Idempotent sync/reconciled" },
+              {
+                label: "6. Physical Delivery",
+                value: milestones.physical_delivery_confirmed ?? "N/A",
+                note: "Awaiting delivery webhook",
+              },
+            ].map((stage) => (
               <div
-                key={src}
-                className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-800/60"
+                key={stage.label}
+                className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/50"
               >
                 <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                  {SOURCE_BADGE[src]?.label || src.replace(/_/g, " ")}
+                  {stage.label}
                 </div>
-                <div className="mt-0.5 text-lg font-semibold text-slate-900 dark:text-white">
-                  {cnt}
+                <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-white">
+                  {stage.value}
                 </div>
+                <div className="text-[10px] text-slate-400">{stage.note}</div>
               </div>
             ))}
           </div>
-        </div>
+        </section>
+      </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-7">
-          <h2 className="border-b border-slate-100 pb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 dark:border-slate-800">
-            Live Operations vs. Confirmed Delivery &amp; Benchmark Targets
+      {/* Section 7: Data Visualizations */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-5">
+          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Shipment Status Distribution
           </h2>
-          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/50">
-              <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                Confirmed Deliveries
-              </div>
-              <div className="mt-1 text-base font-semibold text-slate-900 dark:text-white">
-                {metrics.confirmed_deliveries_count ?? "N/A"}
-              </div>
-              <p className="mt-1 text-[11px] leading-4 text-slate-600 dark:text-slate-300">
-                Scheduled actions are not counted as physically delivered.
-              </p>
-            </div>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/50">
-              <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                Est. Cost / Actioned (AI)
-              </div>
-              <div className="mt-1 text-base font-semibold text-slate-900 dark:text-white">
-                {metrics.cost_per_actioned_shipment_inr !== null &&
-                metrics.cost_per_actioned_shipment_inr !== undefined
-                  ? `₹${metrics.cost_per_actioned_shipment_inr}`
-                  : "N/A"}
-              </div>
-              <p className="mt-1 text-[11px] leading-4 text-slate-600 dark:text-slate-300">
-                {metrics.total_llm_calls} Gemini calls · Confirmed Cost / Rescue: N/A
-              </p>
-            </div>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/50">
-              <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                Pilot Rollout Targets
-              </div>
-              <div className="mt-1 text-xs font-semibold text-slate-900 dark:text-white">
-                &lt;24% RTO · &gt;70% Reattempt
-              </div>
-              <p className="mt-1 text-[11px] leading-4 text-slate-600 dark:text-slate-300">
-                &lt;30m initial contact · &lt;2h median resolve · &lt;₹10 target
-              </p>
-            </div>
+          <ShipmentStatusDonut breakdown={statusBreakdown} />
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-7">
+          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Persisted Activity Trend (IST Dates)
+          </h2>
+          <ActivityTrendLineChart points={metrics.activity_trend || []} />
+        </section>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            NDR Reason Distribution
+          </h2>
+          <HorizontalBarSvgChart title="NDR Reasons" items={reasonItems} />
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Language Distribution
+          </h2>
+          <HorizontalBarSvgChart title="Languages" items={langItems} />
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <Activity className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>AI Decision Source Split</span>
+            </h2>
           </div>
-        </div>
+          <DecisionSourceChart metrics={metrics} />
+        </section>
       </div>
 
       {/* Recent Shipment Activity Table */}

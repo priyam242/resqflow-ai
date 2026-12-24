@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Bell, CheckCircle2, X } from "lucide-react";
 import {
   ApiError,
@@ -12,6 +12,7 @@ import type {
   ConversationDetail,
   ConversationSummary,
   EvalSummaryResponse,
+  IntegrationsHealthResponse,
   OpsAuthStatus,
   OpsMetrics,
   PatternListResponse,
@@ -30,6 +31,7 @@ import { EvaluationLabPage } from "./pages/EvaluationLabPage";
 import { SystemHealthPage } from "./pages/SystemHealthPage";
 import {
   DEMO_EVAL_SUMMARY,
+  DEMO_INTEGRATIONS_HEALTH,
   DEMO_RUNTIME_STATUS,
   INITIAL_DEMO_BRANDS,
   INITIAL_DEMO_DETAILS,
@@ -90,6 +92,7 @@ export default function App() {
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
 
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [reasonFilter, setReasonFilter] = useState("");
   const [langFilter, setLangFilter] = useState("");
@@ -118,11 +121,48 @@ export default function App() {
   const [evalSummary, setEvalSummary] = useState<EvalSummaryResponse | null>(null);
   const [evalError, setEvalError] = useState<string | null>(null);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusResponse | null>(null);
+  const [integrationsHealth, setIntegrationsHealth] = useState<IntegrationsHealthResponse | null>(null);
+  const [healthLoading, setHealthLoading] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
+  const [retryCooldownSeconds, setRetryCooldownSeconds] = useState(0);
+
+  const opsAbortRef = useRef<AbortController | null>(null);
+  const queueAbortRef = useRef<AbortController | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const authStateRef = useRef<LoginAuthState>(authState);
+  authStateRef.current = authState;
+  const activeFiltersRef = useRef({
+    search: debouncedSearch,
+    status: statusFilter,
+    reason_code: reasonFilter,
+    language: langFilter,
+    assigned_mode: modeFilter,
+  });
+  activeFiltersRef.current = {
+    search: debouncedSearch,
+    status: statusFilter,
+    reason_code: reasonFilter,
+    language: langFilter,
+    assigned_mode: modeFilter,
+  };
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    if (retryCooldownSeconds <= 0) return;
+    const timer = window.setTimeout(
+      () => setRetryCooldownSeconds((prev) => Math.max(prev - 1, 0)),
+      1000
+    );
+    return () => window.clearTimeout(timer);
+  }, [retryCooldownSeconds]);
 
   const filterDemoList = useCallback(
     (source: ConversationSummary[]) => {
@@ -148,6 +188,47 @@ export default function App() {
     [search, statusFilter, reasonFilter, langFilter, modeFilter]
   );
 
+  const loadFilteredQueue = useCallback(
+    async (opts?: { activeDemo?: boolean }) => {
+      if (opts?.activeDemo ?? demoMode) {
+        const filteredList = filterDemoList(demoSummaries);
+        setConversations(filteredList);
+        setSelectedId((prev) => {
+          if (prev && filteredList.some((c) => c.id === prev)) return prev;
+          return filteredList.length > 0 ? filteredList[0].id : null;
+        });
+        return;
+      }
+      if (authStateRef.current !== "authenticated") return;
+      queueAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      queueAbortRef.current = ctrl;
+      try {
+        const filteredList = await api.listConversations(
+          {
+            search: debouncedSearch,
+            status: statusFilter,
+            reason_code: reasonFilter,
+            language: langFilter,
+            assigned_mode: modeFilter,
+          },
+          ctrl.signal
+        );
+        setConversations(filteredList);
+        setSelectedId((prev) => {
+          if (prev && filteredList.some((c) => c.id === prev)) return prev;
+          return filteredList.length > 0 ? filteredList[0].id : null;
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setErrorMsg(
+          err instanceof Error ? err.message : "Service temporarily busy filtering queue."
+        );
+      }
+    },
+    [demoMode, demoSummaries, filterDemoList]
+  );
+
   const loadOpsData = useCallback(
     async (fromLoginSubmit = false, bypassDemo = false) => {
       if (demoMode && !bypassDemo) {
@@ -155,6 +236,7 @@ export default function App() {
         setAuthState("authenticated");
         setAuthDetail(null);
         setRuntimeStatus(DEMO_RUNTIME_STATUS);
+        setIntegrationsHealth(DEMO_INTEGRATIONS_HEALTH);
         setMetrics(computeDemoMetrics(demoSummaries));
         setConversations(filteredList);
         setAllConversations(demoSummaries);
@@ -167,8 +249,14 @@ export default function App() {
         );
         return;
       }
+      if (!fromLoginSubmit && typeof document !== "undefined" && document.hidden) {
+        return;
+      }
+      opsAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      opsAbortRef.current = ctrl;
       try {
-        const authStatus = await api.getOpsAuthStatus();
+        const authStatus = await api.getOpsAuthStatus(ctrl.signal);
         setAuthStatusMeta(authStatus);
         if (!authStatus.ops_auth_configured) {
           clearOpsCredentials();
@@ -184,25 +272,25 @@ export default function App() {
           return;
         }
 
+        const curFilters = activeFiltersRef.current;
         const hasActiveFilters = Boolean(
-          search || statusFilter || reasonFilter || langFilter || modeFilter
+          curFilters.search ||
+            curFilters.status ||
+            curFilters.reason_code ||
+            curFilters.language ||
+            curFilters.assigned_mode
         );
 
         const [m, filteredList, rt, unfilteredList] = await Promise.all([
-          api.getMetrics(),
-          api.listConversations({
-            search,
-            status: statusFilter,
-            reason_code: reasonFilter,
-            language: langFilter,
-            assigned_mode: modeFilter,
-          }),
-          api.getRuntimeStatus(),
-          hasActiveFilters ? api.listConversations({}) : Promise.resolve(null),
+          api.getMetrics(ctrl.signal),
+          api.listConversations(curFilters, ctrl.signal),
+          api.getRuntimeStatus(ctrl.signal),
+          hasActiveFilters ? api.listConversations({}, ctrl.signal) : Promise.resolve(null),
         ]);
 
         setAuthState("authenticated");
         setAuthDetail(null);
+        setRetryCooldownSeconds(0);
         setRuntimeStatus(rt);
         setMetrics(m);
         setConversations(filteredList);
@@ -215,6 +303,9 @@ export default function App() {
           new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
         );
       } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
         if (err instanceof ApiError && err.status === 401) {
           clearOpsCredentials();
           setAuthState(fromLoginSubmit ? "invalid_login" : "signed_out");
@@ -225,26 +316,30 @@ export default function App() {
           );
           return;
         }
+        // Preserve already-loaded dashboard data on transient 429/503/timeout failures.
+        if (
+          authStateRef.current === "authenticated" &&
+          !fromLoginSubmit &&
+          err instanceof ApiError &&
+          (err.status === 429 || err.status === 503 || err.isTimeout || err.status === 0)
+        ) {
+          setErrorMsg(err.message);
+          return;
+        }
         if (err instanceof ApiError && err.status === 503) {
           clearOpsCredentials();
           setAuthState("missing_config");
           setAuthDetail(err.message);
           return;
         }
+        if (err instanceof ApiError && err.isRateLimited) {
+          setRetryCooldownSeconds(err.retryAfterSeconds ?? 15);
+        }
         setAuthState("server_error");
         setAuthDetail(err instanceof Error ? err.message : "Failed to load console data.");
       }
     },
-    [
-      demoMode,
-      demoSummaries,
-      filterDemoList,
-      search,
-      statusFilter,
-      reasonFilter,
-      langFilter,
-      modeFilter,
-    ]
+    [demoMode, demoSummaries, filterDemoList]
   );
 
   const loadDetail = useCallback(
@@ -258,19 +353,52 @@ export default function App() {
         setDetail(found ? structuredClone(found) : null);
         return;
       }
+      detailAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      detailAbortRef.current = ctrl;
       try {
-        const d = await api.getConversation(id);
+        const d = await api.getConversation(id, ctrl.signal);
         setDetail(d);
       } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
         setErrorMsg(err instanceof Error ? err.message : "Failed to load conversation.");
       }
     },
     [demoMode, demoDetails]
   );
 
+  const loadIntegrationsHealth = useCallback(async () => {
+    if (demoMode) {
+      setIntegrationsHealth({
+        ...DEMO_INTEGRATIONS_HEALTH,
+        checked_at: new Date().toISOString(),
+      });
+      return;
+    }
+    if (authStateRef.current !== "authenticated") return;
+    setHealthLoading(true);
+    try {
+      const h = await api.getIntegrationsHealth();
+      setIntegrationsHealth(h);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to check integration health."
+      );
+    } finally {
+      setHealthLoading(false);
+    }
+  }, [demoMode]);
+
   useEffect(() => {
     void loadOpsData(false);
+    return () => opsAbortRef.current?.abort();
   }, [loadOpsData]);
+
+  useEffect(() => {
+    if (authState !== "authenticated") return;
+    void loadFilteredQueue();
+    return () => queueAbortRef.current?.abort();
+  }, [authState, loadFilteredQueue]);
 
   useEffect(() => {
     if (authState !== "authenticated") {
@@ -321,7 +449,10 @@ export default function App() {
           );
         });
     }
-  }, [activePage, authState]);
+    if (activePage === "health") {
+      void loadIntegrationsHealth();
+    }
+  }, [activePage, authState, demoMode, loadIntegrationsHealth]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -348,6 +479,7 @@ export default function App() {
     });
     setAuthDetail(null);
     setRuntimeStatus(DEMO_RUNTIME_STATUS);
+    setIntegrationsHealth(DEMO_INTEGRATIONS_HEALTH);
     setMetrics(computeDemoMetrics(freshSummaries));
     setAllConversations(freshSummaries);
     setConversations(freshSummaries);
@@ -394,6 +526,7 @@ export default function App() {
     setEvalSummary(null);
     setEvalError(null);
     setRuntimeStatus(null);
+    setIntegrationsHealth(null);
     setBanner(null);
     setErrorMsg(null);
     setOpsAction("");
@@ -536,6 +669,23 @@ export default function App() {
         intent_detected: intent,
         resolution_source: gate,
         created_at: new Date().toISOString(),
+        decision_explanation: {
+          language: nextDetail.conversation.language || "hi",
+          intent_detected: intent,
+          decision_source: gate,
+          proposed_action: nextDetail.conversation.resolved_outcome || intent,
+          confirmation_status:
+            nextDetail.conversation.state === "resolved"
+              ? "received"
+              : nextDetail.conversation.state === "awaiting_confirmation"
+              ? "required_pending"
+              : "not_required",
+          tms_sync_result:
+            intent === "reattempt_confirmed" ? "succeeded_demo" : "not_executed",
+          duplicate_protection:
+            intent === "reattempt_confirmed" ? "applied" : "not_needed",
+          estimated_cost_inr: 0,
+        },
       });
 
       const updatedDetails = { ...demoDetails, [selectedId]: nextDetail };
@@ -931,6 +1081,7 @@ export default function App() {
         onPasswordChange={setLoginPass}
         onSubmit={(e) => void handleLoginSubmit(e)}
         onRetryCheck={() => void loadOpsData(false)}
+        retryCooldownSeconds={retryCooldownSeconds}
         onExploreDemo={handleEnterDemo}
         themePreference={preference}
         onChangeTheme={setPreference}
@@ -949,6 +1100,7 @@ export default function App() {
       onRefresh={() => {
         void loadOpsData();
         if (selectedId) void loadDetail(selectedId);
+        if (activePage === "health") void loadIntegrationsHealth();
       }}
       onSignOut={handleSignOut}
       demoMode={demoMode}
@@ -1128,6 +1280,9 @@ export default function App() {
         <SystemHealthPage
           authStatus={authStatusMeta}
           runtimeStatus={runtimeStatus}
+          integrationsHealth={integrationsHealth}
+          healthLoading={healthLoading}
+          onRefreshHealth={() => void loadIntegrationsHealth()}
           evalAvailable={evalSummary ? Boolean(evalSummary.eval_report) : evalError ? false : null}
           scopeNotice={GLOBAL_ADMIN_SCOPE_NOTICE}
         />

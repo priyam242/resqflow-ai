@@ -41,9 +41,18 @@ def require_maintenance_token(
         )
 
 
+_ALLOWED_TRIGGER_SOURCES = {
+    "github_actions_schedule",
+    "github_actions_workflow_dispatch",
+}
+
+
 @router.post("/tick", dependencies=[Depends(require_maintenance_token)])
 async def trigger_scheduled_maintenance(
+    x_trigger_source: str | None = Header(default=None, alias="X-Trigger-Source"),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Execute one bounded maintenance cycle and return non-PII aggregate counts only."""
-    return await run_maintenance_cycle(db)
+    cleaned = (x_trigger_source or "").strip().lower()
+    source = cleaned if cleaned in _ALLOWED_TRIGGER_SOURCES else "external_trigger_unverified"
+    return await run_maintenance_cycle(db, trigger_source=source)
