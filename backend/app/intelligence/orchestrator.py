@@ -21,9 +21,6 @@ from ..conversation.domain.events import (
     InterpretationResult,
 )
 from ..conversation.domain.proposals import canonical_payload_fingerprint
-from ..conversation.engine.context_manager import hydrate_context
-from ..conversation.engine.interpretation import build_rule_or_kb_interpretation
-from ..conversation.engine.processor import process_turn
 from ..models.conversation import Conversation, Message
 from ..models.patterns import BrandConfig
 from ..models.shipment import Shipment, ShipmentTimelineEvent, utc_now
@@ -569,6 +566,10 @@ class ConversationOrchestrator:
         event_id: str | None = None,
     ) -> list[str]:
         """Execute customer turn through the single shared pure V2 core engine."""
+        from ..conversation.engine.context_manager import hydrate_context
+        from ..conversation.engine.interpretation import build_rule_or_kb_interpretation
+        from ..conversation.engine.processor import process_turn
+
         now_dt = self._current_ist_datetime() or datetime.combine(
             self._today_ist_fn(), datetime.min.time(), tzinfo=IST_TZ
         )

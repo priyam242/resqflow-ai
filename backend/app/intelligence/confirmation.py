@@ -349,7 +349,9 @@ def classify_confirmation_reply(
             reason="switch_to_prepaid",
         )
 
-    if (has_explicit_rto or has_rto) and pending_action != "rto" and not _STRONG_NEGATION_RE.search(norm):
+    if (has_explicit_rto and pending_action != "rto" and not has_negated_cancel) or (
+        has_rto and pending_action != "rto" and not _STRONG_NEGATION_RE.search(norm)
+    ):
         return ConfirmationDecision(
             category="CORRECTION",
             normalized_text=norm,
@@ -465,20 +467,6 @@ def classify_confirmation_reply(
             )
 
         if has_contrast:
-            if (
-                has_contrast
-                and extracted_date is not None
-                and extracted_slot is None
-                and str((pending_payload or {}).get("date") or "") == extracted_date.isoformat()
-            ):
-                return ConfirmationDecision(
-                    category="CORRECTION",
-                    normalized_text=norm,
-                    has_question_mark=has_q,
-                    needs_new_schedule=True,
-                    reason="contrastive_same_date_incomplete",
-                )
-
             return ConfirmationDecision(
                 category="CORRECTION",
                 normalized_text=norm,
@@ -486,6 +474,19 @@ def classify_confirmation_reply(
                 needs_new_schedule=True,
                 reason="contrastive_correction_without_slot",
             )
+
+    if pending_action in {"address_update", "prepaid", "rto"} and (
+        extracted_date is not None or extracted_slot is not None
+    ):
+        return ConfirmationDecision(
+            category="CORRECTION",
+            normalized_text=norm,
+            has_question_mark=has_q,
+            switch_intent="reattempt",
+            updated_date=extracted_date,
+            updated_slot=extracted_slot,
+            reason="switch_pending_to_reattempt",
+        )
 
     # Question marks ("पक्का?", "Sure?", "OK?") MUST trigger contextual clarification, never booking.
     if has_q:

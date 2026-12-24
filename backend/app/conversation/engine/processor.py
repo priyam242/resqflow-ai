@@ -160,12 +160,13 @@ def process_turn(
     # 4. Remaining safety restrictions BEFORE human-mode skip?
     # Note: abuse / close_politely escalates cleanly even if not yet human; non-STOP messages
     # in human takeover should pass to operator without automated bot reply (unless abuse needs audit tag).
-    if ctx.ownership == "human" or stage == ConversationStage.HUMAN_ACTIVE:
+    if ctx.ownership == "human" or stage in {
+        ConversationStage.HUMAN_ACTIVE,
+        ConversationStage.FAILED_REVIEW,
+    }:
         return ConversationDecision(
-            next_stage=authorize_transition(stage, ConversationStage.HUMAN_ACTIVE)
-            if stage != ConversationStage.FAILED_REVIEW
-            else stage,
-            legacy_state="human_active",
+            next_stage=stage if stage == ConversationStage.FAILED_REVIEW else authorize_transition(stage, ConversationStage.HUMAN_ACTIVE),
+            legacy_state="escalated_abuse" if ctx.resolved_outcome == "close_politely" else ("escalated_no_reply" if ctx.resolved_outcome == "no_reply" else "human_active"),
             updated_context=ctx,
             detected_intent="human_mode_logged",
             response_text=None,
@@ -176,6 +177,19 @@ def process_turn(
 
     if guard is not None:
         if guard.outcome == "close_politely":
+            if stage == ConversationStage.RESOLVED:
+                ctx.ownership = "human"
+                ctx.state_version += 1
+                return ConversationDecision(
+                    next_stage=ConversationStage.RESOLVED,
+                    legacy_state="resolved",
+                    updated_context=ctx,
+                    detected_intent="close_politely",
+                    response_text=guard.reply_text,
+                    response_intent="close_politely",
+                    reason_codes=["abuse_post_resolution_flagged_human"],
+                    decision_source="guardrail",
+                )
             final_stage = authorize_transition(stage, ConversationStage.FAILED_REVIEW)
             ctx.ownership = "human"
             ctx.resolved_outcome = "close_politely"
@@ -230,52 +244,51 @@ def process_turn(
             decision_source="guardrail",
         )
 
-    # 6. Duplicate confirmation & identical-action guard on RESOLVED threads.
+    # 6. Resolved thread protection: only STOP (handled above) or explicit human takeover
+    # may transition out of RESOLVED; any other non-STOP follow-up stays cleanly RESOLVED
+    # with an already-confirmed response and ZERO duplicate bookings or invalid transitions.
     if stage == ConversationStage.RESOLVED and ctx.resolved_outcome in {
         "reattempt",
         "address_update",
         "prepaid",
         "rto",
     }:
-        dup_dec = classify_confirmation_reply(event.text, pending_action=ctx.resolved_outcome)
-        interp_intent = interpretation.intent if interpretation else None
-        is_same_reattempt = (
-            interp_intent == ctx.resolved_outcome
-            and ctx.last_action_fingerprint is not None
-            and interpretation is not None
-            and canonical_payload_fingerprint(
-                interp_intent,
-                {
-                    k: interpretation.entities[k]
-                    for k in ("date", "slot", "line1", "landmark", "city", "pincode", "mode", "reason")
-                    if k in interpretation.entities
-                },
-            )
-            == ctx.last_action_fingerprint
-        )
-        if dup_dec.category == "AFFIRMATIVE" or is_same_reattempt:
-            ctx.confirmation_status = "duplicate_ignored"
+        if interpretation and interpretation.intent == "human_request":
+            ctx.ownership = "human"
+            next_st = authorize_transition(stage, ConversationStage.HUMAN_ACTIVE)
             ctx.state_version += 1
             return ConversationDecision(
-                next_stage=ConversationStage.RESOLVED,
-                legacy_state="resolved",
+                next_stage=next_st,
+                legacy_state="human_active",
                 updated_context=ctx,
-                detected_intent="duplicate_confirmation_ignored",
-                confirmation_status="duplicate_ignored",
-                response_text=templates.already_confirmed_reply(ctx.resolved_outcome, lang),
-                response_intent="duplicate_confirmation_ignored",
-                reason_codes=["already_resolved_no_double_booking"],
-                decision_source="guardrail",
-                audit_metadata={
-                    "language": lang,
-                    "intent_detected": "duplicate_confirmation_ignored",
-                    "decision_source": "guardrail",
-                    "proposed_action": ctx.resolved_outcome,
-                    "confirmation_status": "duplicate_ignored",
-                    "tms_sync_result": "skipped_already_confirmed",
-                    "duplicate_protection": "applied",
-                },
+                detected_intent="human_request",
+                response_text=templates.human_handoff_requested(lang),
+                response_intent="human_request",
+                reason_codes=["human_handoff_after_resolved"],
+                decision_source="rule",
             )
+        ctx.confirmation_status = "duplicate_ignored"
+        ctx.state_version += 1
+        return ConversationDecision(
+            next_stage=ConversationStage.RESOLVED,
+            legacy_state="resolved",
+            updated_context=ctx,
+            detected_intent="duplicate_confirmation_ignored",
+            confirmation_status="duplicate_ignored",
+            response_text=templates.already_confirmed_reply(ctx.resolved_outcome, lang),
+            response_intent="duplicate_confirmation_ignored",
+            reason_codes=["already_resolved_no_double_booking"],
+            decision_source="guardrail",
+            audit_metadata={
+                "language": lang,
+                "intent_detected": "duplicate_confirmation_ignored",
+                "decision_source": "guardrail",
+                "proposed_action": ctx.resolved_outcome,
+                "confirmation_status": "duplicate_ignored",
+                "tms_sync_result": "skipped_already_confirmed",
+                "duplicate_protection": "applied",
+            },
+        )
 
     # 7. Evaluate unified InterpretationResult.
     interp = interpretation or InterpretationResult(intent="clarify", source="fallback", requires_clarification=True)
