@@ -17,7 +17,7 @@ from .api.maintenance_routes import router as maintenance_router
 from .api.ops_routes import router as ops_router
 from .api.webhooks import router as webhooks_router
 from .config import get_settings, validate_runtime_settings
-from .database import init_db
+from .database import init_db, verify_production_schema_compatibility
 from .services.scheduler import background_maintenance_loop
 
 _FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
@@ -25,10 +25,13 @@ _FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Validate runtime settings, initialize DB, and optionally run single-worker loop."""
+    """Validate runtime settings, verify/init DB schema, and optionally run single-worker loop."""
     settings = get_settings()
     validate_runtime_settings(settings)
-    init_db()
+    if settings.APP_ENV.strip().lower() == "production":
+        verify_production_schema_compatibility()
+    else:
+        init_db()
 
     stop_event = asyncio.Event()
     worker_task: asyncio.Task[None] | None = None

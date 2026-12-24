@@ -536,11 +536,9 @@ class TmsClient:
 
         async with write_lock:
             record = self._select_idempotency_record(logical_key)
-
-            if record is not None and record.status in {"succeeded", "reconciled"}:
-                return record.response_json or {"status": record.status, "awb": awb}
-
             now_utc = utc_now()
+            was_unknown_outcome = False
+            is_existing_record = record is not None
             if record is None:
                 candidate = TmsIdempotencyRecord(
                     logical_action_key=logical_key,
@@ -561,27 +559,42 @@ class TmsClient:
                         self.db.add(candidate)
                         self.db.flush()
                     record = candidate
+                    self.db.commit()
                 except IntegrityError:
+                    self.db.rollback()
                     record = self._select_idempotency_record(logical_key)
                     if record is None:
                         raise
-            else:
+                    is_existing_record = True
+            if is_existing_record:
+                if record.status in {"succeeded", "reconciled"} or record.execution_state == "SUCCEEDED":
+                    record.execution_state = "SUCCEEDED"
+                    return record.response_json or {"status": record.status, "awb": awb}
+                if record.status == "failed_permanent" or record.execution_state == "PERMANENT_FAILURE":
+                    record.execution_state = "PERMANENT_FAILURE"
+                    raise TmsPermanentError(
+                        record.http_status or 400,
+                        f"Prior permanent TMS failure for {action_type} ({awb}) is not retryable.",
+                    )
                 lease_exp = record.lease_expires_at
                 if lease_exp is not None and lease_exp.tzinfo is None:
                     lease_exp = lease_exp.replace(tzinfo=timezone.utc)
-                if record.execution_state in {"CLAIMED", "EXECUTING"} and lease_exp is not None and lease_exp > now_utc and record.attempt_count == 0:
+                if (
+                    record.execution_state in {"CLAIMED", "EXECUTING", "RECONCILING"}
+                    and lease_exp is not None
+                    and lease_exp > now_utc
+                    and record.lease_owner != lease_owner
+                ):
                     raise TmsTransientError(f"TMS write {action_type} lease held by another worker.")
+                was_unknown_outcome = record.execution_state == "UNKNOWN_OUTCOME"
                 record.execution_state = "CLAIMED"
                 record.lease_owner = lease_owner
                 record.lease_expires_at = now_utc + timedelta(seconds=45)
+                self.db.commit()
 
-            if record.status in {"succeeded", "reconciled"}:
-                record.execution_state = "SUCCEEDED"
-                return record.response_json or {"status": record.status, "awb": awb}
-
-            # If a prior attempt crashed or timed out (status="pending", attempt_count > 0),
-            # reconcile with TMS BEFORE re-POSTing.
-            if record.attempt_count > 0:
+            # If a prior attempt crashed, timed out, or ended UNKNOWN_OUTCOME (attempt_count > 0),
+            # reconcile with TMS BEFORE any re-POST.
+            if record.attempt_count > 0 or was_unknown_outcome:
                 record.execution_state = "RECONCILING"
                 self.db.commit()
                 reconciled = await self._try_reconcile_shipment(awb, payload, reconcile_fn)
@@ -603,6 +616,13 @@ class TmsClient:
                         {"idempotency_key": record.idempotency_key},
                     )
                     return record.response_json
+                if was_unknown_outcome:
+                    record.execution_state = "UNKNOWN_OUTCOME"
+                    record.lease_expires_at = None
+                    self.db.commit()
+                    raise TmsTransientError(
+                        f"Prior {action_type} write has uncertain outcome; held for manual reconciliation."
+                    )
 
             headers = {"Idempotency-Key": record.idempotency_key}
             last_error: Exception | None = None

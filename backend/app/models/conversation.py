@@ -6,10 +6,13 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..database import Base
 from .shipment import utc_now
+
+_JSON_VARIANT = JSON().with_variant(JSONB(), "postgresql")
 
 
 class Conversation(Base):
@@ -35,7 +38,7 @@ class Conversation(Base):
     reminder_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     pending_action: Mapped[str | None] = mapped_column(String(64), nullable=True)
     pending_payload_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    context_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    context_json: Mapped[dict | None] = mapped_column(_JSON_VARIANT, nullable=True)
     state_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     proposal_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     encrypted_tms_key: Mapped[str | None] = mapped_column(Text, nullable=True)
