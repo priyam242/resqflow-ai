@@ -53,7 +53,7 @@ REQUIRED_IDEMPOTENCY_COLUMNS: tuple[str, ...] = (
     "proposal_version",
 )
 
-_INIT_LOCK = threading.Lock()
+_INIT_LOCK = threading.RLock()
 _INITIALIZED_LOCAL_ENGINE_IDS: set[int] = set()
 
 
