@@ -514,7 +514,7 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
     ):
         explicit_slot = "morning"
     elif (
-        re.search(r"\b(?:afternoon|aftrnoon|dopahar|dopaher|dopher|dophar|noon|midday)\b", lower)
+        re.search(r"\b(?:afternoon|aftrnoon|dopahar|dopaher|dopher|dophar|dophr|noon|midday)\b", lower)
         or any(tok in normalized for tok in ("दोपहर", "मध्याह्न", "மதியம்", "நண்பகல்"))
     ):
         explicit_slot = "afternoon"
@@ -619,7 +619,7 @@ _WEEKDAY_ALIASES: tuple[tuple[int, re.Pattern[str]], ...] = (
     (3, re.compile(r"(?:\b(?:thursday|thu|thur|thurs|guruvar|brihaspativar)\b|गुरुवार|வியாழன்(?:கிழமை)?)", re.IGNORECASE)),
     (4, re.compile(r"(?:\b(?:friday|fri|shukravar|shukrawar)\b|शुक्रवार|வெள்ளி(?:க்கிழமை)?)", re.IGNORECASE)),
     (5, re.compile(r"(?:\b(?:saturday|sat|shanivar|shaniwar)\b|शनिवार|சனி(?:க்கிழமை)?)", re.IGNORECASE)),
-    (6, re.compile(r"(?:\b(?:sunday|sun|ravivar|raviwar)\b|रविवार|ஞாயிறு)", re.IGNORECASE)),
+    (6, re.compile(r"(?:\b(?:sunday|sun(?!\s+(?:yaar|bhai|bhaiya|bro|dost|zara|meri)\b)|ravivar|raviwar)\b|रविवार|ஞாயிறு)", re.IGNORECASE)),
 )
 
 _MONTH_MAP = {
@@ -869,11 +869,32 @@ def run_rules_engine(
     has_prepaid = (not has_negated_prepaid) and any(
         phrase in lower or phrase in text for phrase in _PREPAID_PHRASES
     )
+    has_negated_address = bool(
+        re.search(
+            r"\b(?:address|pata)\b[^,।;.]{0,12}\b(?:nahi|nahin|mat|not)\b|\b(?:no|not|nahi|nahin|mat)\s+(?:address|pata)\b",
+            lower,
+        )
+    )
+    has_six_digit_pin = bool(re.search(r"(?<!\d)[1-9]\d{5}(?!\d)", norm))
+    has_structured_pin_address = (
+        has_six_digit_pin
+        and not has_negated_address
+        and not has_rto
+        and not has_prepaid
+        and req_date is None
+        and slot is None
+        and time_info.exact_time_label is None
+        and len([w for w in norm.split() if not re.fullmatch(r"\d{6}", w)]) >= 3
+        and ("," in text or bool(re.search(r"\b\d{1,4}[A-Za-z]?\b", re.sub(r"(?<!\d)\d{6}(?!\d)", "", norm))))
+    )
     has_addr_marker = (
         any(marker in lower or marker in text for marker in _ADDRESS_MARKERS)
         or bool(re.search(r"\b(?:st|rd|blk|chawk|chowk|bldg|society)\b", lower))
         or (bool(re.search(r"\bpata\b", lower)) and not _PATA_UNKNOWN_RE.search(lower))
+        or has_structured_pin_address
     )
+    if has_negated_address and not has_six_digit_pin:
+        has_addr_marker = False
 
     if invalid_calendar_date:
         return RuleMatch(intent="invalid_calendar_date")

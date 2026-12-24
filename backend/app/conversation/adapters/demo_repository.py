@@ -19,7 +19,7 @@ from ..domain.events import (
 )
 from ..domain.proposals import canonical_payload_fingerprint
 from ..domain.state import ConversationContextModel, ConversationStage
-from ..engine.context_manager import hydrate_context
+from ..engine.context_manager import hydrate_context, resolve_release_transition
 from ..engine.interpretation import build_rule_or_kb_interpretation
 from ..engine.processor import process_turn
 from ...intelligence import templates
@@ -1012,26 +1012,21 @@ class DemoSessionStore:
             entry = sess["details"][conversation_id]
             conv = entry["conversation"]
             ship = entry["shipment"]
+            next_state, next_pa, next_pp, next_ctx = resolve_release_transition(
+                opted_out=bool(ship.get("opted_out")),
+                resolved_outcome=conv.get("resolved_outcome"),
+                current_state=conv["state"],
+                pending_action=conv.get("pending_action"),
+                pending_payload=conv.get("pending_payload_json"),
+                context_json=conv.get("context_json"),
+                now_utc=now_utc,
+            )
             conv["assigned_mode"] = "ai"
-            if ship.get("opted_out") or conv.get("resolved_outcome") == "opt_out":
-                conv["state"] = "resolved"
-            elif conv["state"] == "human_active":
-                pa = conv.get("pending_action")
-                pp = conv.get("pending_payload_json") or {}
-                if pa and (
-                    pa in {"prepaid", "rto"}
-                    or (pa == "reattempt" and pp.get("date") and pp.get("slot"))
-                    or (pa == "address_update" and pp.get("pincode"))
-                ):
-                    conv["state"] = "awaiting_confirmation"
-                elif pa == "reattempt" and pp.get("date"):
-                    conv["state"] = "awaiting_slot"
-                elif pa == "address_update":
-                    conv["state"] = "awaiting_pincode"
-                else:
-                    conv["state"] = "awaiting_reply"
-            if isinstance(conv.get("context_json"), dict):
-                conv["context_json"]["ownership"] = "ai"
+            conv["state"] = next_state
+            conv["pending_action"] = next_pa
+            conv["pending_payload_json"] = next_pp
+            if next_ctx is not None:
+                conv["context_json"] = next_ctx
             conv["state_version"] = int(conv.get("state_version") or 1) + 1
             entry["timeline"].insert(0, {
                 "id": len(entry["timeline"]) + 100,

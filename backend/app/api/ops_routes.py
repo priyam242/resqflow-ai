@@ -16,6 +16,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..config import get_gemini_runtime_status, get_settings
+from ..conversation.engine.context_manager import resolve_release_transition
 from ..database import get_db_session
 from ..intelligence.orchestrator import ConversationOrchestrator
 from ..intelligence.pattern_kb import (
@@ -597,28 +598,21 @@ def release_conversation(
     if ship is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shipment not found.")
 
-    if ship.opted_out or conv.resolved_outcome == "opt_out":
-        conv.assigned_mode = "ai"
-        conv.state = "resolved"
-    else:
-        conv.assigned_mode = "ai"
-        if conv.state == "human_active":
-            if conv.pending_action and isinstance(conv.pending_payload_json, dict) and (
-                conv.pending_action in {"prepaid", "rto"}
-                or (conv.pending_action == "reattempt" and conv.pending_payload_json.get("date") and conv.pending_payload_json.get("slot"))
-                or (conv.pending_action == "address_update" and conv.pending_payload_json.get("pincode"))
-            ):
-                conv.state = "awaiting_confirmation"
-            elif conv.pending_action == "reattempt" and isinstance(conv.pending_payload_json, dict) and conv.pending_payload_json.get("date"):
-                conv.state = "awaiting_slot"
-            elif conv.pending_action == "address_update":
-                conv.state = "awaiting_pincode"
-            else:
-                conv.state = "awaiting_reply"
-    if isinstance(conv.context_json, dict):
-        ctx_copy = dict(conv.context_json)
-        ctx_copy["ownership"] = "ai"
-        conv.context_json = ctx_copy
+    next_state, next_pa, next_pp, next_ctx = resolve_release_transition(
+        opted_out=bool(ship.opted_out),
+        resolved_outcome=conv.resolved_outcome,
+        current_state=conv.state,
+        pending_action=conv.pending_action,
+        pending_payload=conv.pending_payload_json,
+        context_json=conv.context_json,
+        now_utc=utc_now(),
+    )
+    conv.assigned_mode = "ai"
+    conv.state = next_state
+    conv.pending_action = next_pa
+    conv.pending_payload_json = next_pp
+    if next_ctx is not None:
+        conv.context_json = next_ctx
     conv.state_version = (conv.state_version or 1) + 1
     db.add(
         ShipmentTimelineEvent(

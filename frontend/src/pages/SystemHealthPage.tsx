@@ -64,6 +64,12 @@ function mapHealthVisual(
   if (status === "configured_unverified" || status === "never_verified" || status === "idle_or_unverified") {
     return { label: "Configured — Awaiting Verification", tone: "amber", icon: "warn" };
   }
+  if (status === "manual_only_schedule_unverified") {
+    return { label: "Manual Run Only — Schedule Unverified", tone: "amber", icon: "warn" };
+  }
+  if (status === "not_applicable") {
+    return { label: "Not Applicable", tone: "slate", icon: "off" };
+  }
   if (status === "skipped") {
     return { label: "Lock Skipped / Limited", tone: "amber", icon: "warn" };
   }
@@ -272,7 +278,13 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
               <span>
                 Last Success (IST):{" "}
-                <strong>{ih?.gemini.last_success_at ? formatIstTimestamp(ih.gemini.last_success_at) : "Never verified"}</strong>
+                <strong>
+                  {ih?.gemini.last_success_at
+                    ? formatIstTimestamp(ih.gemini.last_success_at)
+                    : (ih?.gemini.historical_invocations_db ?? 0) > 0
+                    ? "Unavailable (legacy DB calls lack telemetry timestamp)"
+                    : "Never verified"}
+                </strong>
               </span>
               <span>
                 Error: <code className="font-mono">{ih?.gemini.last_error_category || "None"}</code>

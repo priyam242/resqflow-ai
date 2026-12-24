@@ -447,7 +447,7 @@ def build_integrations_health_report(
         "internal_worker_enabled": bool(settings.BACKGROUND_WORKER_ENABLED),
         "internal_worker_status": "active" if settings.BACKGROUND_WORKER_ENABLED else "disabled_by_design",
         "external_trigger_configured": bool(settings.MAINTENANCE_TRIGGER_TOKEN.strip()),
-        "configured_schedule": "Every 15 minutes (cron: */15 * * * *)" if bool(settings.MAINTENANCE_TRIGGER_TOKEN.strip()) else "Unconfigured / manual only",
+        "configured_schedule": "Cron */15 * * * * (GitHub Actions schedule; best-effort cadence, not guaranteed exact interval)" if bool(settings.MAINTENANCE_TRIGGER_TOKEN.strip()) else "Unconfigured / manual only",
         "status": sched_status,
         "automatic_schedule_verified": bool(is_auto_cron and sched_rec and sched_rec.last_success_at and not sched_stale),
         "stale": sched_stale,

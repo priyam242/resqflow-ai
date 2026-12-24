@@ -175,8 +175,8 @@ export const HorizontalBarSvgChart: React.FC<{
   return (
     <div className="space-y-2.5" role="list" aria-label={title}>
       {items.map((item) => {
-        const pctTotal = Math.round((item.count / total) * 100);
-        const pctWidth = maxVal > 0 ? Math.max((item.count / maxVal) * 100, 4) : 0;
+        const pctTotal = total > 0 ? Math.round((item.count / total) * 100) : 0;
+        const pctWidth = item.count > 0 && maxVal > 0 ? Math.max((item.count / maxVal) * 100, 4) : 0;
         const fillColor = item.color || "#4f46e5";
         return (
           <div key={item.key} className="space-y-1 text-xs" role="listitem">

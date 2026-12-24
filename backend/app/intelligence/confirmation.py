@@ -135,9 +135,9 @@ _AFFIRMATIVE_EXACT: frozenset[str] = frozenset(
 
 _AFFIRMATIVE_PATTERNS = (
     re.compile(
-        r"^(?:yes|yeah|yep|ok|okay|sure)(?:\s+(?:please|confirm(?:\s+(?:it|cancel|cancellation|rto|prepaid|reattempt|address))?|go\s+ahead|schedule\s+it|switch\s+it|mark\s+rto|cancel(?:\s+(?:it|the\s+order))?|do\s+it|proceed))+$"
+        r"^(?:yes|yeah|yep|ok|okay|sure)(?:\s+(?:please|confirm(?:ed)?(?:\s+(?:it|cancel|cancellation|rto|prepaid|reattempt|address))?|go\s+ahead|schedule\s+it|switch\s+it|mark\s+rto|cancel(?:\s+(?:it|the\s+order))?|do\s+it|proceed))+$"
     ),
-    re.compile(r"^(?:ji\s+)?(?:haan|haa|han)(?:\s+(?:bhai|ji|pakka|confirm|theek\s+hai|yahi\s+sahi\s+hai|kar\s+do|kardo|kar\s+dijiye))+$"),
+    re.compile(r"^(?:ji\s+)?(?:haan|haa|han)(?:\s+(?:bhai|ji|pakka|confirm(?:ed)?|theek\s+hai|yahi\s+sahi\s+hai|kar\s+do|kardo|kar\s+dijiye))+$"),
     re.compile(r"^(?:जी\s+)?(?:हाँ|हां|ठीक\s+है)?(?:\s*(?:पक्का|कन्फर्म|शेड्यूल|बिल्कुल|यही\s+सही))?\s*(?:कर\s*दो|कर\s*दीजिए|कर\s*दें)$"),
     re.compile(r"^(?:जी\s+)?(?:हाँ|हां|बिल्कुल)\s+(?:पक्का|कन्फर्म|ठीक\s+है)$"),
     re.compile(r"^(?:ஆம்|ஆமாம்|சரி)(?:\s+(?:செய்யுங்கள்|பண்ணுங்க|உறுதி\s*செய்கிறேன்))$"),
@@ -531,6 +531,17 @@ def classify_confirmation_reply(
             normalized_text=norm,
             has_question_mark=False,
             reason="affirmative_pattern_match",
+        )
+
+    if pending_action == "rto" and re.match(
+        r"^(?:yes|yeah|yep|ok|okay|sure|haan|haa|han|ji)(?:\s+(?:cancel(?:\s+kar\s*do)?|rto))+$",
+        core,
+    ):
+        return ConfirmationDecision(
+            category="AFFIRMATIVE",
+            normalized_text=norm,
+            has_question_mark=False,
+            reason="affirmative_rto_confirmation",
         )
 
     return ConfirmationDecision(

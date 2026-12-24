@@ -4,7 +4,6 @@ import type {
   ConversationSummary,
   EvalSummaryResponse,
   IntegrationsHealthResponse,
-  OpsMetrics,
   PatternListResponse,
   RuntimeStatusResponse,
 } from "../types";
@@ -750,93 +749,6 @@ export const INITIAL_DEMO_DETAILS: Record<string, ConversationDetail> = {
     idempotency_records: [],
   },
 };
-
-export function computeDemoMetrics(summaries: ConversationSummary[]): OpsMetrics {
-  const total = summaries.length;
-  const resolved = summaries.filter((s) => s.state === "resolved" && s.resolved_outcome !== "no_reply").length;
-  const reatt = summaries.filter((s) => s.resolved_outcome === "reattempt").length;
-  const addr = summaries.filter((s) => s.resolved_outcome === "address_update").length;
-  const prep = summaries.filter((s) => s.resolved_outcome === "prepaid").length;
-  const actioned = reatt + addr + prep;
-  const human = summaries.filter((s) => s.assigned_mode === "human").length;
-  const optedOut = summaries.filter((s) => s.opted_out).length;
-  const rto = summaries.filter((s) => s.resolved_outcome === "rto").length;
-  const totalLlm = summaries.reduce((acc, s) => acc + s.llm_calls_count, 0);
-  const totalCost = Number(summaries.reduce((acc, s) => acc + s.estimated_cost_inr, 0).toFixed(4));
-  const atRiskCount = summaries.filter(
-    (s) =>
-      !s.opted_out &&
-      !["rto_confirmed", "reattempt_scheduled", "address_updated", "prepaid_link_sent"].includes(
-        s.shipment_status
-      )
-  ).length;
-  const statusBreakdown: Record<string, number> = {};
-  const reasonBreakdown: Record<string, number> = {};
-  const languageBreakdown: Record<string, number> = {};
-  for (const s of summaries) {
-    statusBreakdown[s.shipment_status || "open"] =
-      (statusBreakdown[s.shipment_status || "open"] || 0) + 1;
-    const rc = s.reason_code || "UNKNOWN";
-    reasonBreakdown[rc] = (reasonBreakdown[rc] || 0) + 1;
-    const lg = s.language || "en";
-    languageBreakdown[lg] = (languageBreakdown[lg] || 0) + 1;
-  }
-  const todayStr = new Date().toISOString().slice(0, 10);
-
-  return {
-    total_shipments: total,
-    contacted_count: total,
-    customer_responded_count: total > 0 ? Math.max(total - 1, 0) : 0,
-    resolved_count: resolved,
-    actioned_count: actioned,
-    actioned_pct: total ? Number(((actioned / total) * 100).toFixed(2)) : null,
-    scheduled_reattempts_count: reatt,
-    address_updates_count: addr,
-    prepaid_conversions_count: prep,
-    tms_write_success_count: actioned,
-    confirmed_deliveries_count: null,
-    confirmed_delivery_rate_pct: null,
-    rescued_count: null,
-    rescued_pct: null,
-    rto_count: rto,
-    opted_out_count: optedOut,
-    human_escalated_count: human,
-    human_intervention_rate_pct: total ? Number(((human / total) * 100).toFixed(2)) : null,
-    contact_rate_pct: total ? 100 : null,
-    median_time_to_resolve_minutes: resolved ? 21.5 : null,
-    total_llm_calls: totalLlm,
-    successful_llm_replies_count: totalLlm,
-    total_estimated_cost_inr: totalCost,
-    cost_per_actioned_shipment_inr: actioned ? Number((totalCost / actioned).toFixed(4)) : null,
-    cost_per_rescued_shipment_inr: null,
-    cost_per_confirmed_rescued_shipment_inr: null,
-    rto_exposure_eligible_count: atRiskCount,
-    rto_exposure_inr_low: total ? atRiskCount * 150 : null,
-    rto_exposure_inr_high: total ? atRiskCount * 200 : null,
-    rto_exposure_note:
-      "Demo assumption (INR 150-200/shipment) on synthetic unresolved NDRs; not realized savings.",
-    under_inr_10_threshold: null,
-    gate_breakdown: {
-      rule: 3,
-      approved_pattern: 0,
-      llm: totalLlm,
-      human: 0,
-      template: 5,
-    },
-    status_breakdown: statusBreakdown,
-    reason_breakdown: reasonBreakdown,
-    language_breakdown: languageBreakdown,
-    activity_trend: total ? [{ date: todayStr, received: total, actioned, rto }] : [],
-    recovery_milestones: {
-      ndr_received: total,
-      customer_contacted: total,
-      customer_responded: total > 0 ? Math.max(total - 1, 0) : 0,
-      recovery_action_confirmed: actioned,
-      tms_write_successful: actioned,
-      physical_delivery_confirmed: null,
-    },
-  };
-}
 
 export const INITIAL_DEMO_PATTERNS: PatternListResponse = {
   approved: [

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from ..domain.events import CustomerEvent
@@ -150,3 +150,68 @@ def record_event_dedup(ctx: ConversationContextModel, event: CustomerEvent) -> b
     if len(ctx.inbound_event_ids) > 50:
         ctx.inbound_event_ids = ctx.inbound_event_ids[-50:]
     return False
+
+
+def resolve_release_transition(
+    *,
+    opted_out: bool,
+    resolved_outcome: str | None,
+    current_state: str,
+    pending_action: str | None,
+    pending_payload: dict[str, Any] | None,
+    context_json: dict[str, Any] | None,
+    now_utc: datetime,
+) -> tuple[str, str | None, dict[str, Any] | None, dict[str, Any] | None]:
+    """Single authoritative release-to-AI transition used across Ops and Demo adapters.
+
+    Guarantees terminal opt-out stays locked and expired/superseded proposals are never revived.
+    Returns (next_state, next_pending_action, next_pending_payload, next_context_json).
+    """
+    ctx_copy = dict(context_json) if isinstance(context_json, dict) else None
+    if ctx_copy is not None:
+        ctx_copy["ownership"] = "ai"
+
+    if opted_out or resolved_outcome == "opt_out":
+        if ctx_copy is not None:
+            ctx_copy["opted_out"] = True
+        return "resolved", None, None, ctx_copy
+
+    if current_state != "human_active":
+        return current_state, pending_action, pending_payload, ctx_copy
+
+    proposal_stale = False
+    if ctx_copy is not None:
+        prop = ctx_copy.get("current_proposal") or ctx_copy.get("active_proposal")
+        if isinstance(prop, dict):
+            if prop.get("status") in {"expired", "invalidated", "superseded", "executed"}:
+                proposal_stale = True
+            exp_raw = prop.get("expires_at_iso")
+            if isinstance(exp_raw, str) and exp_raw:
+                try:
+                    exp_dt = datetime.fromisoformat(exp_raw)
+                    if exp_dt.tzinfo is None:
+                        exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                    if exp_dt <= now_utc:
+                        proposal_stale = True
+                except ValueError:
+                    proposal_stale = True
+            if proposal_stale:
+                ctx_copy["current_proposal"] = {**prop, "status": "expired"}
+
+    if proposal_stale:
+        if ctx_copy is not None:
+            ctx_copy["confirmation_status"] = "not_required"
+        return "awaiting_reply", None, None, ctx_copy
+
+    pp = pending_payload or {}
+    if pending_action and isinstance(pp, dict) and (
+        pending_action in {"prepaid", "rto"}
+        or (pending_action == "reattempt" and pp.get("date") and pp.get("slot"))
+        or (pending_action == "address_update" and pp.get("pincode"))
+    ):
+        return "awaiting_confirmation", pending_action, pp, ctx_copy
+    if pending_action == "reattempt" and isinstance(pp, dict) and pp.get("date"):
+        return "awaiting_slot", pending_action, pp, ctx_copy
+    if pending_action == "address_update":
+        return "awaiting_pincode", pending_action, pp, ctx_copy
+    return "awaiting_reply", None, None, ctx_copy

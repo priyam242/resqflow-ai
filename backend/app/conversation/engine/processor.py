@@ -654,8 +654,20 @@ def process_turn(
                 confirmation_status="required_pending",
                 response_text=reply,
                 response_intent="reattempt",
-                reason_codes=["sunday_or_oob_alternative_proposed"],
+                reason_codes=["sunday_or_oob_alternative_proposed", f"proposal_v{ctx.proposal_version}_staged"],
                 decision_source=res_source,
+                audit_metadata={
+                    "language": lang,
+                    "intent_detected": "reattempt",
+                    "decision_source": res_source,
+                    "proposed_action": "reattempt",
+                    "confirmation_status": "required_pending",
+                    "validated_date": chosen_date,
+                    "validated_slot": str(chosen_slot or "morning"),
+                    "proposal_version": ctx.proposal_version,
+                    "human_takeover_active": False,
+                    "tms_sync_result": "awaiting_customer_confirmation",
+                },
             )
 
         if not chosen_slot:
