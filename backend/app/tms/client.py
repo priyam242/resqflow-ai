@@ -561,7 +561,7 @@ class TmsClient:
                     record = candidate
                     self.db.commit()
                 except IntegrityError:
-                    self.db.rollback()
+                    # begin_nested() already rolled back the SAVEPOINT; preserve outer caller session work.
                     record = self._select_idempotency_record(logical_key)
                     if record is None:
                         raise
@@ -750,7 +750,7 @@ class TmsClient:
                         return record.response_json
 
                     if attempt + 1 >= self.max_attempts:
-                        record.execution_state = "UNKNOWN_OUTCOME"
+                        record.execution_state = "RETRYABLE_FAILURE"
                         record.lease_expires_at = None
                         record_integration_event(
                             self.db,

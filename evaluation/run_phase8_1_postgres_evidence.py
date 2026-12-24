@@ -169,15 +169,15 @@ def main() -> None:
         env_cli["ALEMBIC_DATABASE_URL"] = raw_mig
         env_cli["APP_ENV"] = "development"
         r1 = subprocess.run(
-            [str(REPO_ROOT / ".venv" / "Scripts" / "alembic.exe"), "-c", "backend/alembic.ini", "upgrade", "head"],
+            [sys.executable, "-m", "alembic", "-c", "backend/alembic.ini", "upgrade", "head"],
             cwd=str(REPO_ROOT), env=env_cli, capture_output=True, text=True, check=False,
         )
         r2 = subprocess.run(
-            [str(REPO_ROOT / ".venv" / "Scripts" / "alembic.exe"), "-c", "backend/alembic.ini", "upgrade", "head"],
+            [sys.executable, "-m", "alembic", "-c", "backend/alembic.ini", "upgrade", "head"],
             cwd=str(REPO_ROOT), env=env_cli, capture_output=True, text=True, check=False,
         )
         r3 = subprocess.run(
-            [str(REPO_ROOT / ".venv" / "Scripts" / "alembic.exe"), "-c", "alembic.ini", "current"],
+            [sys.executable, "-m", "alembic", "-c", "alembic.ini", "current"],
             cwd=str(BACKEND_DIR), env=env_cli, capture_output=True, text=True, check=False,
         )
         mig_logs.append(f"upgrade_1 rc={r1.returncode}\n{r1.stdout}{r1.stderr}")
@@ -200,7 +200,7 @@ def main() -> None:
         env_conc = os.environ.copy()
         env_conc["ALEMBIC_DATABASE_URL"] = raw_conc
         subprocess.run(
-            [str(REPO_ROOT / ".venv" / "Scripts" / "alembic.exe"), "-c", "backend/alembic.ini", "upgrade", "head"],
+            [sys.executable, "-m", "alembic", "-c", "backend/alembic.ini", "upgrade", "head"],
             cwd=str(REPO_ROOT), env=env_conc, check=True, capture_output=True, text=True,
         )
         eng = create_db_engine(raw_conc, app_env="development")

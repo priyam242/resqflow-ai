@@ -262,12 +262,12 @@ def test_db01_to_db20_real_postgresql_migrations_and_fail_closed(monkeypatch: py
         env_cli["APP_ENV"] = "development"
         # Run from REPO_ROOT and from BACKEND_DIR
         r_root = subprocess.run(
-            [str(REPO_ROOT / ".venv" / "Scripts" / "alembic.exe"), "-c", "backend/alembic.ini", "upgrade", "head"],
+            [sys.executable, "-m", "alembic", "-c", "backend/alembic.ini", "upgrade", "head"],
             cwd=str(REPO_ROOT), env=env_cli, capture_output=True, text=True, check=False,
         )
         assert r_root.returncode == 0, r_root.stderr
         r_back = subprocess.run(
-            [str(REPO_ROOT / ".venv" / "Scripts" / "alembic.exe"), "-c", "alembic.ini", "current"],
+            [sys.executable, "-m", "alembic", "-c", "alembic.ini", "current"],
             cwd=str(BACKEND_DIR), env=env_cli, capture_output=True, text=True, check=False,
         )
         assert r_back.returncode == 0 and "20261224_02" in r_back.stdout
@@ -400,7 +400,7 @@ def test_phase8_1g_20_worker_postgres_concurrency_and_failure_recovery() -> None
         env_cli = os.environ.copy()
         env_cli["ALEMBIC_DATABASE_URL"] = raw_pg
         subprocess.run(
-            [str(REPO_ROOT / ".venv" / "Scripts" / "alembic.exe"), "-c", "backend/alembic.ini", "upgrade", "head"],
+            [sys.executable, "-m", "alembic", "-c", "backend/alembic.ini", "upgrade", "head"],
             cwd=str(REPO_ROOT), env=env_cli, check=True, capture_output=True, text=True,
         )
 
