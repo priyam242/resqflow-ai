@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date, datetime, timedelta, timezone
+import os
 from pathlib import Path
 import sys
 from zoneinfo import ZoneInfo
@@ -383,7 +384,23 @@ def test_alembic_migration_upgrade_and_downgrade(tmp_path: Path) -> None:
     assert {"preferred_language", "context_json", "state_version", "proposal_version"}.issubset(conv_cols)
     assert {"execution_state", "lease_owner", "lease_expires_at", "proposal_version"}.issubset(idem_cols)
 
+    # Default downgrade must be non-destructive (retain additive columns and data).
     alembic_command.downgrade(cfg, "base")
+    insp_safe = inspect(eng)
+    assert "context_json" in {c["name"] for c in insp_safe.get_columns("conversations")}
+    assert "execution_state" in {c["name"] for c in insp_safe.get_columns("tms_idempotency_records")}
+
+    # Explicit SQLite-only destructive opt-in drops additive columns cleanly when requested.
+    monkeypatch_env_prev = os.environ.get("RESQFLOW_ALLOW_DESTRUCTIVE_DOWNGRADE")
+    os.environ["RESQFLOW_ALLOW_DESTRUCTIVE_DOWNGRADE"] = "1"
+    try:
+        alembic_command.upgrade(cfg, "head")
+        alembic_command.downgrade(cfg, "base")
+    finally:
+        if monkeypatch_env_prev is None:
+            os.environ.pop("RESQFLOW_ALLOW_DESTRUCTIVE_DOWNGRADE", None)
+        else:
+            os.environ["RESQFLOW_ALLOW_DESTRUCTIVE_DOWNGRADE"] = monkeypatch_env_prev
     insp_down = inspect(eng)
     assert "context_json" not in {c["name"] for c in insp_down.get_columns("conversations")}
     assert "execution_state" not in {c["name"] for c in insp_down.get_columns("tms_idempotency_records")}
