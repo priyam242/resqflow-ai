@@ -377,6 +377,18 @@ def build_220_scenarios() -> list[dict[str, Any]]:
     add("pending_correction_audit", "hinglish", ["kal evening", "Sunday", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-26", expected_slot="evening", held_out=True)
     add("pending_correction_audit", "hinglish", ["Sunday evening", "Saturday subah", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-26", expected_slot="morning", held_out=True)
 
+    # 9. Final Release Hotfix Edge Cases: Night Clock & Multi-Time/Date Alternatives & Corrections (10)
+    add("hotfix_night_and_multi", "hinglish", ["kal raat 9:00", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="evening", held_out=True)
+    add("hotfix_night_and_multi", "en", ["tomorrow night 8:30", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="evening", held_out=True)
+    add("hotfix_night_and_multi", "hinglish", ["kal 9 am nahi 6 pm", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="evening", held_out=True)
+    add("hotfix_night_and_multi", "hinglish", ["kal 7 pm nahi 9 am", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="morning", held_out=True)
+    add("hotfix_night_and_multi", "hinglish", ["Friday nahi Saturday evening", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-26", expected_slot="evening", held_out=True)
+    add("hotfix_night_and_multi", "en", ["tomorrow 9 am or 6 pm"], expected_state="awaiting_reply", expected_writes=0, held_out=True)
+    add("hotfix_night_and_multi", "en", ["Friday or Saturday"], expected_state="awaiting_reply", expected_writes=0, held_out=True)
+    add("hotfix_night_and_multi", "hinglish", ["shaam nahi"], expected_state="awaiting_reply", expected_writes=0, held_out=True)
+    add("hotfix_night_and_multi", "hinglish", ["kal morning", "shaam nahi", "kal subah", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="morning", held_out=True)
+    add("hotfix_night_and_multi", "hinglish", ["kal evening", "kal 9 am nahi 6 pm", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="evening", held_out=True)
+
     return scenarios
 
 

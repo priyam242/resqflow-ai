@@ -328,10 +328,41 @@ def test_pending_confirmation_corrections_preserve_metadata_and_require_fresh_co
         eng.dispose()
 
 
+def test_night_clock_and_multi_time_date_alternatives() -> None:
+    """Contextual night clock (raat 9:00 / night 8:30), contrastive multi-time/weekday corrections, and alternative guards."""
+    from app.intelligence.rules_engine import run_rules_engine
+
+    ref_today = date(2026, 12, 24)
+
+    r_raat = run_rules_engine("kal raat 9:00", state="awaiting_reply", today_ist=ref_today)
+    assert r_raat is not None and r_raat.payload["date"] == "2026-12-25" and r_raat.payload["slot"] == "evening"
+
+    r_night = run_rules_engine("tomorrow night 8:30", state="awaiting_reply", today_ist=ref_today)
+    assert r_night is not None and r_night.payload["date"] == "2026-12-25" and r_night.payload["slot"] == "evening"
+
+    r_corr1 = run_rules_engine("kal 9 am nahi 6 pm", state="awaiting_reply", today_ist=ref_today)
+    assert r_corr1 is not None and r_corr1.payload["date"] == "2026-12-25" and r_corr1.payload["slot"] == "evening"
+
+    r_corr2 = run_rules_engine("kal 7 pm nahi 9 am", state="awaiting_reply", today_ist=ref_today)
+    assert r_corr2 is not None and r_corr2.payload["date"] == "2026-12-25" and r_corr2.payload["slot"] == "morning"
+
+    r_wk = run_rules_engine("Friday nahi Saturday evening", state="awaiting_reply", today_ist=ref_today)
+    assert r_wk is not None and r_wk.payload["date"] == "2026-12-26" and r_wk.payload["slot"] == "evening"
+
+    r_alt_t = run_rules_engine("tomorrow 9 am or 6 pm", state="awaiting_reply", today_ist=ref_today)
+    assert r_alt_t is not None and r_alt_t.intent == "clarify"
+
+    r_alt_d = run_rules_engine("Friday or Saturday", state="awaiting_reply", today_ist=ref_today)
+    assert r_alt_d is not None and r_alt_d.intent == "clarify"
+
+    r_neg = run_rules_engine("shaam nahi", state="awaiting_reply", today_ist=ref_today)
+    assert r_neg is not None and r_neg.intent == "clarify"
+
+
 def test_independent_215_scenario_qa_suite_passes_cleanly() -> None:
-    """Run the full 246-scenario independent QA suite (215 baseline + 31 new targeted edge cases)."""
+    """Run the full 256-scenario independent QA suite (215 baseline + 41 targeted audit edge cases)."""
     res = run_qa_suite()
-    assert res["total_scenarios"] >= 240
+    assert res["total_scenarios"] >= 250
     assert res["multi_turn_total"] >= 60
     assert res["held_out_total"] >= 40
     assert res["unauthorized_tms_writes"] == 0

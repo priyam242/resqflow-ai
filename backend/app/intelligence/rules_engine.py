@@ -26,6 +26,7 @@ _DELIVERY_NEGATION_RE = re.compile(
     r"\b(?:not\s+on|no\s+delivery)\b|"
     r"\b(?:(?:not\s+at\s+home|not\s+available|available\s+nahi)\s+(?:today|tomorrow|kal|aaj|rahunga|rahungi|hoon|on\s+\w+)|(?:ghar\s+pe\s+nahi|ghar\s+par\s+nahi)\s+(?:rahunga|rahungi|rahoonga|hoon|milunga)|nahi\s+rahunga|nahi\s+rahungi|nahi\s+milunga|nahi\s+aa\s+paunga)\b|"
     r"\b(?:today|tomorrow|aaj|kal|parso|morning|afternoon|evening|subah|dopahar|shaam|sham)\b[^,।;.]{0,24}\b(?:mat|na\s+(?:bhej|aana|deliver)|nahi\s+(?:bhej|aana|deliver|karna|rahunga|rahungi|milunga|hoon)|not)\b|"
+    r"\b(?:today|tomorrow|aaj|kal|parso|morning|afternoon|evening|subah|dopahar|shaam|sham)\b(?:\s+(?:ko|mein|me))?\s+\b(?:mat|nahi|nahin|not)\b(?=\s*$|[,.!।?])|"
     r"\b(?:mat|nahi|nahin|na)\s+(?:bhej\w*|deliver\w*|aana|aao|karna|kardo|rakhna|bhejiye)\b|"
     r"\b(?:bhej\w*|deliver\w*|delivery|aana)\s+(?:mat|nahi|nahin)\b|"
     r"(?:मत\s*(?:भेज\w*|आना|आइए|करना|करो|दीजिए)|(?:भेज\w*|डिलीवरी|आना)\s*मत)|"
@@ -278,6 +279,8 @@ class TimeExtraction:
     exact_time_label: str | None = None
     is_ambiguous_hour: bool = False
     is_unsupported_time: bool = False
+    is_contrastive_correction: bool = False
+    is_alternative_choice: bool = False
 
 
 def _is_unsupported_delivery_hour(hr24: int) -> bool:
@@ -285,62 +288,16 @@ def _is_unsupported_delivery_hour(hr24: int) -> bool:
     return hr24 < 6 or hr24 >= 22
 
 
-def extract_time_and_slot(text: str) -> TimeExtraction:
-    """Extract slot & clock time using token boundaries and context (prevents false positives like 'shampoo' or 'Sam')."""
-    normalized = _transliterate_indic_digits(text or "")
-    lower = normalized.lower()
-
-    has_midnight_cue = bool(
-        re.search(r"\b(?:midnight|aadhi\s+raat|adhi\s+raat)\b", lower)
-        or any(tok in normalized for tok in ("आधी रात", "मध्यरात्रि", "நள்ளிரவு"))
-    )
-    has_night_cue = bool(
-        has_midnight_cue
-        or re.search(r"\b(?:night|raat|rat)\b", lower)
-        or any(tok in normalized for tok in ("रात", "रात्रि", "இரவு"))
-    )
-    has_noon_cue = bool(
-        re.search(r"\b(?:noon|midday)\b", lower)
-        or any(tok in normalized for tok in ("मध्याह्न", "நண்பகல்"))
-    )
-
-    explicit_slot: SlotType | None = None
-    if re.search(r"\b(?:morning|mrng|morn|subah|subhe|subha|subh|savere|svere)\b", lower) or any(
-        tok in normalized for tok in ("सुबह", "सवेरे", "காலை")
-    ):
-        explicit_slot = "morning"
-    elif (
-        re.search(r"\b(?:afternoon|aftrnoon|dopahar|dopaher|dopher|dophar|noon|midday)\b", lower)
-        or any(tok in normalized for tok in ("दोपहर", "मध्याह्न", "மதியம்", "நண்பகல்"))
-    ):
-        explicit_slot = "afternoon"
-    elif (
-        re.search(r"\b(?:evening|evning|evenig|evng|shaam|sham|shaamko|samko)\b", lower)
-        or re.search(r"\b(?:office\s+ke\s+baad|after\s+office)\b", lower)
-        or (re.search(r"\bafter\s+work\b", lower) and not re.search(r"\bhold\b", lower))
-        or re.search(r"\b(?:aaj|aj|kal|kl|parso|prso|sun|sunday|mon|monday|tue|tuesday|wed|wednesday|thu|thursday|fri|friday|sat|saturday)\s+(?:ko\s+)?(?:sam|saam)\b", lower)
-        or re.search(r"\b(?:sam|saam)\s+(?:ko|me|mein|m|\d{1,2})\b", lower)
-        or re.search(r"\d{1,2}(?::\d{2})?\s*(?:baje|bje|बजे)\s*(?:sam|saam)\b", lower)
-        or any(tok in normalized for tok in ("शाम", "सांझ", "ऑफिस के बाद", "மாலை"))
-    ):
-        explicit_slot = "evening"
-
-    # Reject contrastive negated slot when paired with another positive slot (e.g. "shaam nahi subah").
-    # Check contrastive override: "<slot1> nahi <slot2>" -> prefer <slot2> cleanly.
-    contrast_slot = re.search(
-        r"\b(?:morning|subah|subhe|subha|afternoon|dopahar|dopher|evening|shaam|sham|sam|saam)\b[^,।]{0,12}\b(?:nahi|nahin|mat|not)\b[^,।]{0,12}\b(morning|subah|subhe|subha|afternoon|dopahar|dopher|evening|shaam|sham|sam|saam)\b",
-        lower,
-    )
-    if contrast_slot:
-        target_tok = contrast_slot.group(1)
-        if target_tok in {"morning", "subah", "subhe", "subha"}:
-            explicit_slot = "morning"
-        elif target_tok in {"afternoon", "dopahar", "dopher"}:
-            explicit_slot = "afternoon"
-        else:
-            explicit_slot = "evening"
-
-    # 12-hour AM/PM (must start with a digit so English "I am" never matches).
+def _extract_single_time_match(
+    lower: str,
+    normalized: str,
+    *,
+    explicit_slot: SlotType | None,
+    has_midnight_cue: bool,
+    has_night_cue: bool,
+    has_noon_cue: bool,
+) -> TimeExtraction:
+    """Parse a single clean clause (no multi-time connectors) into TimeExtraction."""
     m_ampm = re.search(r"(?<![A-Za-z0-9])([1-9]|1[0-2])(?::([0-5]\d))?\s*(a\.?m\.?|p\.?m\.?)\b", lower)
     if m_ampm:
         hr12 = int(m_ampm.group(1))
@@ -369,7 +326,6 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
             is_ambiguous_hour=False,
         )
 
-    # 24-hour HH:MM (prevent matching inside timestamps/AWBs/phones or explicit 'baje' times)
     m_24 = re.search(
         r"(?<![A-Za-z0-9:])([01]?\d|2[0-3]):([0-5]\d)(?!\d|\s*(?:baje|bje|बजे|a\.?m\.?|p\.?m\.?))",
         lower,
@@ -378,8 +334,13 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
         hr24 = int(m_24.group(1))
         mins = m_24.group(2)
         mins_int = int(mins)
-        if has_night_cue and hr24 == 12:
+        if has_midnight_cue:
             hr24 = 0
+        elif has_night_cue:
+            if hr24 == 12 or (1 <= hr24 <= 5) or (10 <= hr24 <= 11):
+                hr24 = 0 if hr24 == 12 else (hr24 + 12 if 10 <= hr24 <= 11 else hr24)
+            elif 7 <= hr24 <= 9:
+                hr24 += 12
         elif explicit_slot in {"afternoon", "evening"} and 1 <= hr24 <= 11:
             hr24 += 12
         if _is_unsupported_delivery_hour(hr24):
@@ -402,7 +363,6 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
             is_ambiguous_hour=False,
         )
 
-    # Hindi / Hinglish / Tamil hour markers: "12 baje", "raat 12 baje", "6:30 baje", "5 बजे", "நண்பகல் 12"
     m_baje = re.search(r"(?<![A-Za-z0-9])([1-9]|1\d|2[0-3])(?::([0-5]\d))?\s*(?:baje|bje|बजे)(?!\w)", lower)
     m_indic_word_hr = (
         re.search(r"(?:நள்ளிரவு|நண்பகல்|மதியம்|காலை|மாலை|இரவு|रात|दोपहर|सुबह|शाम)\s*([1-9]|1\d|2[0-3])(?::([0-5]\d))?(?!\d)", normalized)
@@ -418,7 +378,7 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
         label = (f"{hr_raw}:{mins_str}{suffix}" if mins_str else f"{hr_raw}{suffix}").strip()
 
         if has_midnight_cue or (has_night_cue and (hr_raw == 12 or hr_raw >= 10 or 1 <= hr_raw <= 5)):
-            hr24_night = 0 if hr_raw == 12 else (hr_raw + 12 if hr_raw >= 10 and hr_raw <= 11 else hr_raw)
+            hr24_night = 0 if hr_raw == 12 else (hr_raw + 12 if 10 <= hr_raw <= 11 else hr_raw)
             return TimeExtraction(
                 slot=None,
                 explicit_hour_24=hr24_night,
@@ -471,7 +431,6 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
                 exact_time_label=label,
                 is_ambiguous_hour=False,
             )
-        # Bare 12 ("kal 12 baje") or bare 1..11 ("kal 5 baje") without am/pm/noon/raat/slot -> ambiguous!
         return TimeExtraction(
             slot=None,
             explicit_hour_24=None,
@@ -502,6 +461,128 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
     return TimeExtraction(slot=explicit_slot)
 
 
+_ALL_CLOCK_SPAN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:[1-9]|1[0-2])(?::[0-5]\d)?\s*(?:a\.?m\.?|p\.?m\.?)\b"
+    r"|(?<![A-Za-z0-9:])(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)"
+    r"|(?<![A-Za-z0-9])(?:[1-9]|1\d|2[0-3])(?::[0-5]\d)?\s*(?:baje|bje|बजे)(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def extract_time_and_slot(text: str) -> TimeExtraction:
+    """Extract slot & clock time using token boundaries, context, and multi-time contrastive/alternative logic."""
+    normalized = _transliterate_indic_digits(text or "")
+    lower = normalized.lower()
+
+    has_midnight_cue = bool(
+        re.search(r"\b(?:midnight|aadhi\s+raat|adhi\s+raat|late\s+night)\b", lower)
+        or any(tok in normalized for tok in ("आधी रात", "मध्यरात्रि", "நள்ளிரவு"))
+    )
+    has_night_cue = bool(
+        has_midnight_cue
+        or re.search(r"\b(?:night|raat|rat)\b", lower)
+        or any(tok in normalized for tok in ("रात", "रात्रि", "இரவு"))
+    )
+    has_noon_cue = bool(
+        re.search(r"\b(?:noon|midday)\b", lower)
+        or any(tok in normalized for tok in ("मध्याह्न", "நண்பகல்"))
+    )
+
+    explicit_slot: SlotType | None = None
+    if re.search(r"\b(?:morning|mrng|morn|subah|subhe|subha|subh|savere|svere)\b", lower) or any(
+        tok in normalized for tok in ("सुबह", "सवेरे", "காலை")
+    ):
+        explicit_slot = "morning"
+    elif (
+        re.search(r"\b(?:afternoon|aftrnoon|dopahar|dopaher|dopher|dophar|noon|midday)\b", lower)
+        or any(tok in normalized for tok in ("दोपहर", "मध्याह्न", "மதியம்", "நண்பகல்"))
+    ):
+        explicit_slot = "afternoon"
+    elif (
+        re.search(r"\b(?:evening|evning|evenig|evng|shaam|sham|shaamko|samko)\b", lower)
+        or re.search(r"\b(?:office\s+ke\s+baad|after\s+office)\b", lower)
+        or (re.search(r"\bafter\s+work\b", lower) and not re.search(r"\bhold\b", lower))
+        or re.search(r"\b(?:aaj|aj|kal|kl|parso|prso|sun|sunday|mon|monday|tue|tuesday|wed|wednesday|thu|thursday|fri|friday|sat|saturday)\s+(?:ko\s+)?(?:sam|saam)\b", lower)
+        or re.search(r"\b(?:sam|saam)\s+(?:ko|me|mein|m|\d{1,2})\b", lower)
+        or re.search(r"\d{1,2}(?::\d{2})?\s*(?:baje|bje|बजे)\s*(?:sam|saam)\b", lower)
+        or any(tok in normalized for tok in ("शाम", "सांझ", "ऑफिस के बाद", "மாலை"))
+    ):
+        explicit_slot = "evening"
+
+    contrast_slot = re.search(
+        r"\b(?:morning|subah|subhe|subha|afternoon|dopahar|dopher|evening|shaam|sham|sam|saam)\b[^,।]{0,12}\b(?:nahi|nahin|mat|not)\b[^,।]{0,12}\b(morning|subah|subhe|subha|afternoon|dopahar|dopher|evening|shaam|sham|sam|saam)\b",
+        lower,
+    )
+    if contrast_slot:
+        target_tok = contrast_slot.group(1)
+        if target_tok in {"morning", "subah", "subhe", "subha"}:
+            explicit_slot = "morning"
+        elif target_tok in {"afternoon", "dopahar", "dopher"}:
+            explicit_slot = "afternoon"
+        else:
+            explicit_slot = "evening"
+
+    # Detect multiple clock expressions (e.g. "kal 9 am nahi 6 pm", "kal 7 pm nahi 9 am", "tomorrow 9 am or 6 pm")
+    spans = list(_ALL_CLOCK_SPAN_RE.finditer(lower))
+    if len(spans) >= 2:
+        first_sp, second_sp = spans[0], spans[-1]
+        between = lower[first_sp.end() : second_sp.start()]
+        if re.search(r"\b(?:nahi|nahin|mat|not|instead|rather|actually|balki|baliki)\b|नहीं|मत|வேண்டாம்", between):
+            chosen_slice_l = lower[second_sp.start() :]
+            chosen_slice_n = normalized[second_sp.start() :]
+            picked = _extract_single_time_match(
+                chosen_slice_l,
+                chosen_slice_n,
+                explicit_slot=None,
+                has_midnight_cue=bool(re.search(r"\bmidnight\b", chosen_slice_l)),
+                has_night_cue=bool(re.search(r"\b(?:night|raat|rat)\b|रात|रात्रि|இரவு", chosen_slice_l)),
+                has_noon_cue=bool(re.search(r"\b(?:noon|midday)\b|मध्याह्न|நண்பகல்", chosen_slice_l)),
+            )
+            return TimeExtraction(
+                slot=picked.slot,
+                explicit_hour_24=picked.explicit_hour_24,
+                explicit_minute=picked.explicit_minute,
+                exact_time_label=picked.exact_time_label,
+                is_ambiguous_hour=picked.is_ambiguous_hour,
+                is_unsupported_time=picked.is_unsupported_time,
+                is_contrastive_correction=True,
+                is_alternative_choice=False,
+            )
+        if re.search(r"\b(?:or|ya|either)\b|/|या|அல்லது", between):
+            t1 = _extract_single_time_match(first_sp.group(0), first_sp.group(0), explicit_slot=None, has_midnight_cue=False, has_night_cue=False, has_noon_cue=False)
+            t2 = _extract_single_time_match(second_sp.group(0), second_sp.group(0), explicit_slot=None, has_midnight_cue=False, has_night_cue=False, has_noon_cue=False)
+            return TimeExtraction(
+                slot=None,
+                explicit_hour_24=None,
+                explicit_minute=0,
+                exact_time_label=f"{t1.exact_time_label or first_sp.group(0)} / {t2.exact_time_label or second_sp.group(0)}",
+                is_ambiguous_hour=True,
+                is_unsupported_time=False,
+                is_alternative_choice=True,
+            )
+
+    res = _extract_single_time_match(
+        lower,
+        normalized,
+        explicit_slot=explicit_slot,
+        has_midnight_cue=has_midnight_cue,
+        has_night_cue=has_night_cue,
+        has_noon_cue=has_noon_cue,
+    )
+    if contrast_slot:
+        return TimeExtraction(
+            slot=res.slot,
+            explicit_hour_24=res.explicit_hour_24,
+            explicit_minute=res.explicit_minute,
+            exact_time_label=res.exact_time_label,
+            is_ambiguous_hour=res.is_ambiguous_hour,
+            is_unsupported_time=res.is_unsupported_time,
+            is_contrastive_correction=True,
+            is_alternative_choice=res.is_alternative_choice,
+        )
+    return res
+
+
 def _extract_slot(text: str) -> SlotType | None:
     return extract_time_and_slot(text).slot
 
@@ -524,30 +605,27 @@ _MONTH_MAP = {
 }
 
 
-def extract_date_context(text: str, today_ist: date) -> tuple[date | None, bool, bool]:
-    """Return (requested_date, explicit_sunday_or_oob, invalid_calendar_date)."""
+def _extract_date_resolution(text: str, today_ist: date) -> tuple[date | None, bool, bool, bool, bool]:
+    """Return (requested_date, explicit_sunday_or_oob, invalid_calendar_date, is_contrastive_day, is_alternative_dates)."""
     normalized = _transliterate_indic_digits(text or "")
     lower = normalized.lower()
 
-    # Check ISO date YYYY-MM-DD
     iso_match = re.search(r"(?<![A-Za-z0-9-])(\d{4})-(\d{2})-(\d{2})(?![A-Za-z0-9-])", normalized)
     if iso_match:
         try:
             d = date(int(iso_match.group(1)), int(iso_match.group(2)), int(iso_match.group(3)))
-            return d, (d.weekday() == 6 or d < today_ist or d > today_ist + timedelta(days=3)), False
+            return d, (d.weekday() == 6 or d < today_ist or d > today_ist + timedelta(days=3)), False, False, False
         except ValueError:
-            return None, False, True
+            return None, False, True, False, False
 
-    # Check DD/MM/YYYY or DD-MM-YYYY
     dmy_match = re.search(r"(?<![A-Za-z0-9])(\d{1,2})[/-](\d{1,2})[/-](20\d{2})(?![A-Za-z0-9])", normalized)
     if dmy_match:
         try:
             d = date(int(dmy_match.group(3)), int(dmy_match.group(2)), int(dmy_match.group(1)))
-            return d, (d.weekday() == 6 or d < today_ist or d > today_ist + timedelta(days=3)), False
+            return d, (d.weekday() == 6 or d < today_ist or d > today_ist + timedelta(days=3)), False, False, False
         except ValueError:
-            return None, False, True
+            return None, False, True, False, False
 
-    # Check "25 Dec" / "31 Feb"
     dm_match = re.search(
         r"\b(\d{1,2})\s+(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\b",
         lower,
@@ -560,11 +638,10 @@ def extract_date_context(text: str, today_ist: date) -> tuple[date | None, bool,
             yr += 1
         try:
             d = date(yr, month_num, day_num)
-            return d, (d.weekday() == 6 or d < today_ist or d > today_ist + timedelta(days=3)), False
+            return d, (d.weekday() == 6 or d < today_ist or d > today_ist + timedelta(days=3)), False, False, False
         except ValueError:
-            return None, False, True
+            return None, False, True, False, False
 
-    # Contrastive day override ("kal nahi parso", "nahi aaj nahi kal", "aaj nahi kal")
     m_cday = re.search(
         r"\b(?:aaj|aj|today|kal|kl|tomorrow)\b[^,।]{0,14}\b(?:nahi|nahin|mat|not)\b[^,।]{0,14}\b(kal|kl|tomorrow|parso|prso|parson|day\s+after(?:\s+tomorrow)?)\b",
         lower,
@@ -572,40 +649,68 @@ def extract_date_context(text: str, today_ist: date) -> tuple[date | None, bool,
     if m_cday:
         tok = m_cday.group(1)
         if tok in {"kal", "kl", "tomorrow"}:
-            return today_ist + timedelta(days=1), False, False
-        return today_ist + timedelta(days=2), False, False
+            return today_ist + timedelta(days=1), False, False, True, False
+        return today_ist + timedelta(days=2), False, False, True, False
 
-    # Past date cues ("yesterday", "kal bhej diya tha"? NO - "yesterday" explicitly)
+    # Scan multi-date / weekday contrastive & alternative spans BEFORE single-keyword checks!
+    date_spans: list[tuple[int, int, date, bool]] = []
+    for target_wd, rx in _WEEKDAY_ALIASES:
+        for m_wd in rx.finditer(normalized):
+            days_until = (target_wd - today_ist.weekday()) % 7
+            if days_until == 0 and re.search(r"\bnext\b", lower[max(0, m_wd.start() - 6) : m_wd.start()]):
+                days_until = 7
+            cand = today_ist + timedelta(days=days_until)
+            date_spans.append((m_wd.start(), m_wd.end(), cand, cand.weekday() == 6 or cand > today_ist + timedelta(days=3)))
+
+    for pat_rel, delta_days in (
+        (r"\b(?:day\s+after\s+tomorrow|day\s+after|parso|prso|parson)\b|परसों|நாளை மறுநாள்", 2),
+        (r"\b(?:tomorrow|tmmrw|tmrw|tmr|tomorow|kal|kl)\b|कल|நாளை", 1),
+        (r"\b(?:today|tdy|aaj|aj)\b|आज|இன்று", 0),
+    ):
+        for m_rel in re.finditer(pat_rel, normalized, re.IGNORECASE):
+            if any(s0 <= m_rel.start() < e0 or s0 < m_rel.end() <= e0 for s0, e0, _, _ in date_spans):
+                continue
+            cand = today_ist + timedelta(days=delta_days)
+            date_spans.append((m_rel.start(), m_rel.end(), cand, cand.weekday() == 6))
+
+    date_spans.sort(key=lambda item: item[0])
+    if len(date_spans) >= 2:
+        d1_s, d1_e, d1_val, _ = date_spans[0]
+        d2_s, _, d2_val, d2_inv = date_spans[-1]
+        between = lower[d1_e:d2_s]
+        if re.search(r"\b(?:nahi|nahin|mat|not|instead|rather|actually|balki)\b|नहीं|मत|வேண்டாம்", between):
+            return d2_val, d2_inv, False, True, False
+        if re.search(r"\b(?:or|ya|either)\b|/|या|அல்லது", between) and d1_val != d2_val:
+            return None, False, False, False, True
+
     if re.search(r"\b(?:yesterday|yday|pichle\s+din)\b", lower):
-        return today_ist - timedelta(days=1), True, False
+        return today_ist - timedelta(days=1), True, False, False, False
 
-    # Check multi-word "day after tomorrow" / "parso" / "prso" BEFORE "tomorrow" / "kal"
     if re.search(r"\b(?:day\s+after\s+tomorrow|day\s+after|parso|prso|parson)\b", lower) or any(
         tok in normalized for tok in ("परसों", "நாளை மறுநாள்")
     ):
         cand = today_ist + timedelta(days=2)
-        return cand, (cand.weekday() == 6), False
+        return cand, (cand.weekday() == 6), False, False, False
 
     if re.search(r"\b(?:tomorrow|tmmrw|tmrw|tmr|tomorow|kal|kl)\b", lower) or any(
         tok in normalized for tok in ("कल", "நாளை")
     ):
         cand = today_ist + timedelta(days=1)
-        return cand, (cand.weekday() == 6), False
+        return cand, (cand.weekday() == 6), False, False, False
 
     if re.search(r"\b(?:today|tdy|aaj|aj)\b", lower) or any(
         tok in normalized for tok in ("आज", "இன்று")
     ):
         cand = today_ist
-        return cand, (cand.weekday() == 6), False
+        return cand, (cand.weekday() == 6), False, False, False
 
     if re.search(r"\bin\s+3\s+days\b|\b3\s+din\b", lower):
         cand = today_ist + timedelta(days=3)
-        return cand, (cand.weekday() == 6), False
+        return cand, (cand.weekday() == 6), False, False, False
 
     if re.search(r"\b(?:next\s+week|agle\s+hafte)\b", lower):
-        return today_ist + timedelta(days=7), True, False
+        return today_ist + timedelta(days=7), True, False, False, False
 
-    # Weekday names & abbreviations (strict whole-word boundaries)
     for target_wd, rx in _WEEKDAY_ALIASES:
         if rx.search(normalized):
             days_until = (target_wd - today_ist.weekday()) % 7
@@ -613,9 +718,15 @@ def extract_date_context(text: str, today_ist: date) -> tuple[date | None, bool,
                 days_until = 7
             cand = today_ist + timedelta(days=days_until)
             is_invalid = cand.weekday() == 6 or cand > today_ist + timedelta(days=3)
-            return cand, is_invalid, False
+            return cand, is_invalid, False, False, False
 
-    return None, False, False
+    return None, False, False, False, False
+
+
+def extract_date_context(text: str, today_ist: date) -> tuple[date | None, bool, bool]:
+    """Return (requested_date, explicit_sunday_or_oob, invalid_calendar_date)."""
+    d, invalid, inv_cal, _, _ = _extract_date_resolution(text, today_ist)
+    return d, invalid, inv_cal
 
 
 def _extract_day_offset_or_date(text: str, today_ist: date) -> tuple[date | None, bool]:
@@ -707,11 +818,15 @@ def run_rules_engine(
     # Extract explicit intents so inline overrides inside awaiting_confirmation work cleanly.
     time_info = extract_time_and_slot(text)
     slot = time_info.slot
-    req_date, explicit_invalid_day, invalid_calendar_date = extract_date_context(text, reference_today)
-    has_contrastive_day = bool(_CONTRASTIVE_DAY_CORRECTION_RE.search(text))
-    has_contrastive_slot = bool(_CONTRASTIVE_SLOT_CORRECTION_RE.search(text))
+    req_date, explicit_invalid_day, invalid_calendar_date, is_contrast_date_ext, is_alt_dates = _extract_date_resolution(text, reference_today)
+    has_contrastive_day = bool(_CONTRASTIVE_DAY_CORRECTION_RE.search(text)) or is_contrast_date_ext
+    has_contrastive_slot = bool(_CONTRASTIVE_SLOT_CORRECTION_RE.search(text)) or time_info.is_contrastive_correction
     has_negated_delivery = bool(_DELIVERY_NEGATION_RE.search(text)) and not has_contrastive_day and not has_contrastive_slot
-    has_ambiguity = bool(_AMBIGUOUS_DELIVERY_RE.search(text))
+    has_ambiguity = bool(_AMBIGUOUS_DELIVERY_RE.search(text)) or is_alt_dates
+    if time_info.is_alternative_choice:
+        return RuleMatch(intent="clarify")
+    if is_alt_dates:
+        return RuleMatch(intent="clarify")
     has_negated_cancel = bool(_NEGATED_CANCEL_RE.search(text))
     has_explicit_rto = bool(_EXPLICIT_RTO_VERB_RE.search(text)) and not has_negated_cancel
     has_rto = (

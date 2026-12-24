@@ -418,7 +418,7 @@ def classify_confirmation_reply(
                             reason="rejected_slot_needs_new_schedule",
                         )
             if has_neg and extracted_date is not None and re.search(
-                r"(?:(?:today|tomorrow|kal|kl|aaj|aj|कल|आज|நாளை)[^,।]{0,12}(?:nahi|nahin|mat|not|नहीं|मत|வேண்டாம்)|(?:not|no)\s+(?:today|tomorrow))",
+                r"(?:(?:\b(?:today|tomorrow|kal|kl|aaj|aj)\b|कल|आज|நாளை)\s*,?\s*(?:\b(?:nahi|nahin|mat|not)\b|नहीं|मत|வேண்டாம்)|(?:not|no)\s+(?:today|tomorrow))",
                 text,
                 re.IGNORECASE,
             ) and not re.search(

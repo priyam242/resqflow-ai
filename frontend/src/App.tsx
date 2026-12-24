@@ -40,6 +40,7 @@ import {
   computeDemoMetrics,
 } from "./data/demoData";
 import { getIstDatePlusDays } from "./utils/labels";
+import { simulateDemoCustomerTurn, type DemoPendingPayload } from "./utils/demoEngine";
 
 const DEFAULT_CUE_TAGS = [
   "ask_dispatch",
@@ -80,6 +81,9 @@ export default function App() {
   const [demoDetails, setDemoDetails] = useState<Record<string, ConversationDetail>>(() =>
     structuredClone(INITIAL_DEMO_DETAILS)
   );
+  const [demoPendingMap, setDemoPendingMap] = useState<Record<string, DemoPendingPayload | null>>(() => ({
+    "demo-hi-1": { date: getIstDatePlusDays(1), slot: "evening" },
+  }));
   const [authStatusMeta, setAuthStatusMeta] = useState<OpsAuthStatus | null>(null);
   const [authDetail, setAuthDetail] = useState<string | null>(null);
   const [loginUser, setLoginUser] = useState("");
@@ -465,12 +469,17 @@ export default function App() {
     setBusy(false);
   };
 
+  const initDemoPendingState = (): Record<string, DemoPendingPayload | null> => ({
+    "demo-hi-1": { date: getIstDatePlusDays(1), slot: "evening" },
+  });
+
   const handleEnterDemo = () => {
     clearOpsCredentials();
     const freshSummaries = structuredClone(INITIAL_DEMO_SUMMARIES);
     const freshDetails = structuredClone(INITIAL_DEMO_DETAILS);
     setDemoSummaries(freshSummaries);
     setDemoDetails(freshDetails);
+    setDemoPendingMap(initDemoPendingState());
     setDemoMode(true);
     setAuthState("authenticated");
     setAuthStatusMeta({
@@ -505,11 +514,33 @@ export default function App() {
     );
   };
 
+  const handleResetDemo = () => {
+    if (!demoMode) return;
+    const freshSummaries = structuredClone(INITIAL_DEMO_SUMMARIES);
+    const freshDetails = structuredClone(INITIAL_DEMO_DETAILS);
+    setDemoSummaries(freshSummaries);
+    setDemoDetails(freshDetails);
+    setDemoPendingMap(initDemoPendingState());
+    setMetrics(computeDemoMetrics(freshSummaries));
+    setAllConversations(freshSummaries);
+    setConversations(freshSummaries);
+    const nextSel = selectedId && freshDetails[selectedId] ? selectedId : freshSummaries[0]?.id ?? null;
+    setSelectedId(nextSel);
+    setDetail(nextSel ? structuredClone(freshDetails[nextSel]) : null);
+    setPatterns(structuredClone(INITIAL_DEMO_PATTERNS));
+    setBrands(structuredClone(INITIAL_DEMO_BRANDS));
+    setCustomerInput("");
+    setOpsInput("");
+    setBanner("Demo state reset cleanly to initial synthetic shipments.");
+    setErrorMsg(null);
+  };
+
   const handleSignOut = () => {
     clearOpsCredentials();
     setDemoMode(false);
     setDemoSummaries(structuredClone(INITIAL_DEMO_SUMMARIES));
     setDemoDetails(structuredClone(INITIAL_DEMO_DETAILS));
+    setDemoPendingMap(initDemoPendingState());
     setAuthState("signed_out");
     setAuthDetail(null);
     setMetrics(null);
@@ -586,122 +617,39 @@ export default function App() {
       const currentDetail = demoDetails[selectedId];
       if (!currentDetail) return;
       const nowIso = new Date().toISOString();
-      const lower = payloadText.toLowerCase();
-      const nextDetail = structuredClone(currentDetail);
-      const nextMsgId =
-        nextDetail.messages.reduce((m, item) => Math.max(m, item.id), 100) + 1;
-
-      if (nextDetail.shipment.opted_out || nextDetail.conversation.state === "opted_out") {
-        setBanner("Customer is opted out (STOP); synthetic suppression active.");
-        if (!presetText) setCustomerInput("");
-        return;
+      const simOut = simulateDemoCustomerTurn(
+        currentDetail,
+        demoPendingMap[selectedId] ?? null,
+        payloadText
+      );
+      if (simOut.bannerText) {
+        setBanner(simOut.bannerText);
+        if (simOut.updatedDetail.messages.length === currentDetail.messages.length) {
+          if (!presetText) setCustomerInput("");
+          return;
+        }
       }
 
-      nextDetail.messages.push({
-        id: nextMsgId,
-        sender: "customer",
-        text: payloadText,
-        intent_detected: null,
-        resolution_source: null,
-        created_at: nowIso,
-      });
-
-      let replyText =
-        "धन्यवाद! कृपया बताएं कि क्या आप कल शाम री-अटेम्प्ट या ऑनलाइन भुगतान चाहते हैं?";
-      let intent = "clarification";
-      let gate = "rule";
-
-      if (/(^|\b)(stop|band karo|unsubscribe|mat bhejo)(\b|$)/i.test(lower)) {
-        nextDetail.shipment.opted_out = true;
-        nextDetail.shipment.status = "opted_out";
-        nextDetail.conversation.state = "opted_out";
-        nextDetail.conversation.resolved_outcome = "opt_out";
-        intent = "opt_out";
-        replyText = "Aapko is shipment par ab koi aage message nahi bheja jayega (Demo STOP simulated).";
-      } else if (/(mat bhejna|nahi chahiye|don't send|do not send|cancel)/i.test(lower)) {
-        nextDetail.conversation.state = "awaiting_reply";
-        nextDetail.conversation.pending_action = null;
-        intent = "negation_guard";
-        replyText =
-          "Samajh gaya — koi booking nahi ki gayi hai. Agar aap delivery cancel (RTO) ya kisi aur din schedule chahte hain to batayein.";
-      } else if (
-        nextDetail.conversation.state === "awaiting_confirmation" &&
-        /(yes|haan|ha|ok|confirm|theek|हाँ|जी)/i.test(lower)
-      ) {
-        const reattemptDate = getIstDatePlusDays(1);
-        nextDetail.conversation.state = "resolved";
-        nextDetail.conversation.resolved_outcome = "reattempt";
-        nextDetail.conversation.pending_action = null;
-        nextDetail.conversation.resolved_at = nowIso;
-        nextDetail.shipment.status = "reattempt_scheduled";
-        intent = "reattempt_confirmed";
-        replyText = `Demo Confirmed: Reattempt scheduled for ${reattemptDate} (evening slot). No live TMS write made.`;
-        nextDetail.idempotency_records.push({
-          id: nextDetail.idempotency_records.length + 1,
-          idempotency_key: `DEMO-SIM-${nextDetail.shipment.awb}-reattempt`,
-          action_type: "reattempt",
-          endpoint: `/v1/shipments/${nextDetail.shipment.awb}/reattempt (demo)`,
-          status: "succeeded_demo",
-          http_status: 200,
-          attempt_count: 1,
-          created_at: nowIso,
-        });
-      } else if (/(prepaid|online|upi|pay)/i.test(lower)) {
-        nextDetail.conversation.state = "awaiting_confirmation";
-        intent = "prepaid";
-        replyText = "Shall we generate a prepaid payment link for this demo order? Reply 'Yes' to confirm.";
-      } else if (/(discount|sasta|coupon)/i.test(lower)) {
-        intent = "out_of_scope_guard";
-        replyText = "Hum order discount ya price change nahi kar sakte. Delivery slot ya prepaid switch mein madad kar sakte hain.";
-      } else if (/\b\d{5}\b/.test(lower)) {
-        intent = "pincode_validation_guard";
-        replyText = "Kripya sahi 6-ankon ka Indian pincode bhejein (jaise 411021).";
-      } else {
-        nextDetail.conversation.state = "awaiting_confirmation";
-        intent = "reattempt";
-        replyText = `Kya hum ${getIstDatePlusDays(1)} evening ke liye reattempt confirm karein? Reply 'Yes' / 'हाँ'.`;
-      }
-
-      nextDetail.messages.push({
-        id: nextMsgId + 1,
-        sender: "agent",
-        text: replyText,
-        intent_detected: intent,
-        resolution_source: gate,
-        created_at: new Date().toISOString(),
-        decision_explanation: {
-          language: nextDetail.conversation.language || "hi",
-          intent_detected: intent,
-          decision_source: gate,
-          proposed_action: nextDetail.conversation.resolved_outcome || intent,
-          confirmation_status:
-            nextDetail.conversation.state === "resolved"
-              ? "received"
-              : nextDetail.conversation.state === "awaiting_confirmation"
-              ? "required_pending"
-              : "not_required",
-          tms_sync_result:
-            intent === "reattempt_confirmed" ? "succeeded_demo" : "not_executed",
-          duplicate_protection:
-            intent === "reattempt_confirmed" ? "applied" : "not_needed",
-          estimated_cost_inr: 0,
-        },
-      });
-
+      const nextDetail = simOut.updatedDetail;
+      const updatedPendingMap = { ...demoPendingMap, [selectedId]: simOut.updatedPending };
       const updatedDetails = { ...demoDetails, [selectedId]: nextDetail };
       const updatedSummaries = demoSummaries.map((item) =>
         item.id === selectedId
           ? {
               ...item,
+              language: nextDetail.conversation.language,
               state: nextDetail.conversation.state,
+              assigned_mode: nextDetail.conversation.assigned_mode,
               resolved_outcome: nextDetail.conversation.resolved_outcome,
               shipment_status: nextDetail.shipment.status,
               opted_out: nextDetail.shipment.opted_out,
-              last_message_preview: replyText,
+              pincode: nextDetail.shipment.pincode,
+              last_message_preview: simOut.previewText,
               updated_at: nowIso,
             }
           : item
       );
+      setDemoPendingMap(updatedPendingMap);
       setDemoDetails(updatedDetails);
       setDemoSummaries(updatedSummaries);
       setDetail(nextDetail);
@@ -1134,15 +1082,24 @@ export default function App() {
         >
           <span>
             <strong>Isolated Sandbox Demo Mode:</strong> Viewing synthetic browser shipments (
-            <code>DEMOAWB00001–04</code>). Zero live TMS writes, Gemini API calls, or production database reads occur here.
+            <code>DEMOAWB00001–06</code>). Deterministic browser simulation — zero live TMS writes, Gemini API calls, or production database reads.
           </span>
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="rounded-md border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-800 transition hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-100"
-          >
-            Exit Demo
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleResetDemo}
+              className="rounded-md border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-800 transition hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-100"
+            >
+              Reset Demo
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="rounded-md border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-800 transition hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-100"
+            >
+              Exit Demo
+            </button>
+          </div>
         </div>
       )}
 
