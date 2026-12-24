@@ -46,7 +46,11 @@ _CONTRASTIVE_DAY_CORRECTION_RE = re.compile(
 )
 
 _CONTRASTIVE_SLOT_CORRECTION_RE = re.compile(
-    r"\b(?:morning|subah|subhe|subha|afternoon|dopahar|dopher|evening|shaam|sham|sam|saam)\b[^,।]{0,12}\b(?:nahi|nahin|mat|not)\b[^,।]{0,12}\b(?:morning|subah|subhe|subha|afternoon|dopahar|dopher|evening|shaam|sham|sam|saam)\b",
+    r"(?:"
+    r"\b(?:morning|subah|subhe|subha|afternoon|dopahar|dopher|evening|shaam|sham|sam|saam)\b[^,।]{0,12}\b(?:nahi|nahin|mat|not)\b[^,।]{0,12}\b(?:morning|subah|subhe|subha|afternoon|dopahar|dopher|evening|shaam|sham|sam|saam)\b|"
+    r"(?:सुबह|दोपहर|शाम)[^,।]{0,12}(?:नहीं|मत)[^,।]{0,12}(?:सुबह|दोपहर|शाम)|"
+    r"(?:காலை|மதியம்|மாலை)[^,।]{0,14}(?:இல்லை|வேண்டாம்)[^,।]{0,14}(?:காலை|மதியம்|மாலை)"
+    r")",
     re.IGNORECASE,
 )
 
@@ -175,6 +179,7 @@ _PREPAID_PHRASES = (
     "prepaid",
     "prepiad",
     "link bhej",
+    "प्रीपेड",
     "ऑनलाइन भुगतान",
     "ऑनलाइन पे",
     "ஆன்லைனில் செலுத்தலாமா",
@@ -186,7 +191,14 @@ _PREPAID_PHRASES = (
 _ADDRESS_MARKERS = (
     "address",
     "पता",
+    "फ्लैट",
+    "रोड",
+    "सेक्टर",
+    "मुகவரி",
     "முகவரி",
+    "ரோடு",
+    "நகர்",
+    "தெரு",
     "house no",
     "flat",
     "plot",
@@ -518,14 +530,19 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
         explicit_slot = "evening"
 
     contrast_slot = re.search(
-        r"\b(?:morning|subah|subhe|subha|afternoon|dopahar|dopher|evening|shaam|sham|sam|saam)\b[^,।]{0,12}\b(?:nahi|nahin|mat|not)\b[^,।]{0,12}\b(morning|subah|subhe|subha|afternoon|dopahar|dopher|evening|shaam|sham|sam|saam)\b",
-        lower,
+        r"(?:"
+        r"\b(?:morning|subah|subhe|subha|afternoon|dopahar|dopher|evening|shaam|sham|sam|saam)\b[^,।]{0,12}\b(?:nahi|nahin|mat|not)\b[^,।]{0,12}\b(morning|subah|subhe|subha|afternoon|dopahar|dopher|evening|shaam|sham|sam|saam)\b|"
+        r"(?:सुबह|दोपहर|शाम)[^,।]{0,12}(?:नहीं|मत)[^,।]{0,12}(सुबह|दोपहर|शाम)|"
+        r"(?:காலை|மதியம்|மாலை)[^,।]{0,14}(?:இல்லை|வேண்டாம்)[^,।]{0,14}(காலை|மதியம்|மாலை)"
+        r")",
+        normalized,
+        re.IGNORECASE,
     )
     if contrast_slot:
-        target_tok = contrast_slot.group(1)
-        if target_tok in {"morning", "subah", "subhe", "subha"}:
+        target_tok = (contrast_slot.group(1) or contrast_slot.group(2) or contrast_slot.group(3) or "").lower()
+        if target_tok in {"morning", "subah", "subhe", "subha", "सुबह", "காலை"}:
             explicit_slot = "morning"
-        elif target_tok in {"afternoon", "dopahar", "dopher"}:
+        elif target_tok in {"afternoon", "dopahar", "dopher", "दोपहर", "மதியம்"}:
             explicit_slot = "afternoon"
         else:
             explicit_slot = "evening"
@@ -596,20 +613,21 @@ def _extract_slot(text: str) -> SlotType | None:
 
 
 _WEEKDAY_ALIASES: tuple[tuple[int, re.Pattern[str]], ...] = (
-    (0, re.compile(r"(?:\b(?:monday|mon|somvar|somwar)\b|सोमवार)", re.IGNORECASE)),
-    (1, re.compile(r"(?:\b(?:tuesday|tue|tues|mangalvar|mangalwar)\b|मंगलवार)", re.IGNORECASE)),
-    (2, re.compile(r"(?:\b(?:wednesday|wed|budhvar|budhwar)\b|बुधवार)", re.IGNORECASE)),
-    (3, re.compile(r"(?:\b(?:thursday|thu|thur|thurs|guruvar|brihaspativar)\b|गुरुवार)", re.IGNORECASE)),
-    (4, re.compile(r"(?:\b(?:friday|fri|shukravar|shukrawar)\b|शुक्रवार)", re.IGNORECASE)),
-    (5, re.compile(r"(?:\b(?:saturday|sat|shanivar|shaniwar)\b|शनिवार)", re.IGNORECASE)),
+    (0, re.compile(r"(?:\b(?:monday|mon|somvar|somwar)\b|सोमवार|திங்கள்(?:கிழமை)?)", re.IGNORECASE)),
+    (1, re.compile(r"(?:\b(?:tuesday|tue|tues|mangalvar|mangalwar)\b|मंगलवार|செவ்வாய்(?:க்கிழமை)?)", re.IGNORECASE)),
+    (2, re.compile(r"(?:\b(?:wednesday|wed|budhvar|budhwar)\b|बुधवार|புதன்(?:கிழமை)?)", re.IGNORECASE)),
+    (3, re.compile(r"(?:\b(?:thursday|thu|thur|thurs|guruvar|brihaspativar)\b|गुरुवार|வியாழன்(?:கிழமை)?)", re.IGNORECASE)),
+    (4, re.compile(r"(?:\b(?:friday|fri|shukravar|shukrawar)\b|शुक्रवार|வெள்ளி(?:க்கிழமை)?)", re.IGNORECASE)),
+    (5, re.compile(r"(?:\b(?:saturday|sat|shanivar|shaniwar)\b|शनिवार|சனி(?:க்கிழமை)?)", re.IGNORECASE)),
     (6, re.compile(r"(?:\b(?:sunday|sun|ravivar|raviwar)\b|रविवार|ஞாயிறு)", re.IGNORECASE)),
 )
 
 _MONTH_MAP = {
-    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
-    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7,
-    "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
-    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+    "jan": 1, "january": 1, "जनवरी": 1, "feb": 2, "february": 2, "फरवरी": 2, "mar": 3, "march": 3, "मार्च": 3,
+    "apr": 4, "april": 4, "अप्रैल": 4, "may": 5, "मई": 5, "jun": 6, "june": 6, "जून": 6, "jul": 7, "july": 7, "जुलाई": 7,
+    "aug": 8, "august": 8, "अगस्त": 8, "sep": 9, "sept": 9, "september": 9, "सितम्बर": 9, "सितंबर": 9,
+    "oct": 10, "october": 10, "अक्टूबर": 10, "nov": 11, "november": 11, "नवम्बर": 11, "नवंबर": 11,
+    "dec": 12, "december": 12, "दिसम्बर": 12, "दिसंबर": 12,
 }
 
 
@@ -635,12 +653,12 @@ def _extract_date_resolution(text: str, today_ist: date) -> tuple[date | None, b
             return None, False, True, False, False
 
     dm_match = re.search(
-        r"\b(\d{1,2})\s+(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\b",
+        r"(?:\b(\d{1,2})\s+(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\b|(\d{1,2})\s+(जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितम्बर|सितंबर|अक्टूबर|नवम्बर|नवंबर|दिसम्बर|दिसंबर))",
         lower,
     )
     if dm_match:
-        day_num = int(dm_match.group(1))
-        month_num = _MONTH_MAP[dm_match.group(2)]
+        day_num = int(dm_match.group(1) or dm_match.group(3))
+        month_num = _MONTH_MAP[dm_match.group(2) or dm_match.group(4)]
         yr = today_ist.year
         if month_num == 1 and today_ist.month == 12:
             yr += 1
@@ -672,7 +690,7 @@ def _extract_date_resolution(text: str, today_ist: date) -> tuple[date | None, b
 
     for pat_rel, delta_days in (
         (r"\b(?:day\s+after\s+tomorrow|day\s+after|parso|prso|parson)\b|परसों|நாளை மறுநாள்", 2),
-        (r"\b(?:tomorrow|tmmrw|tmrw|tmr|tomorow|kal|kl)\b|कल|நாளை", 1),
+        (r"\b(?:tomorrow|tommorow|tmmrw|tmrw|tmr|tomorow|kal|kl)\b|कल|நாளை", 1),
         (r"\b(?:today|tdy|aaj|aj)\b|आज|இன்று", 0),
     ):
         for m_rel in re.finditer(pat_rel, normalized, re.IGNORECASE):
@@ -700,7 +718,7 @@ def _extract_date_resolution(text: str, today_ist: date) -> tuple[date | None, b
         cand = today_ist + timedelta(days=2)
         return cand, (cand.weekday() == 6), False, False, False
 
-    if re.search(r"\b(?:tomorrow|tmmrw|tmrw|tmr|tomorow|kal|kl)\b", lower) or any(
+    if re.search(r"\b(?:tomorrow|tommorow|tmmrw|tmrw|tmr|tomorow|kal|kl)\b", lower) or any(
         tok in normalized for tok in ("कल", "நாளை")
     ):
         cand = today_ist + timedelta(days=1)
@@ -851,8 +869,10 @@ def run_rules_engine(
     has_prepaid = (not has_negated_prepaid) and any(
         phrase in lower or phrase in text for phrase in _PREPAID_PHRASES
     )
-    has_addr_marker = any(marker in lower or marker in text for marker in _ADDRESS_MARKERS) or (
-        bool(re.search(r"\bpata\b", lower)) and not _PATA_UNKNOWN_RE.search(lower)
+    has_addr_marker = (
+        any(marker in lower or marker in text for marker in _ADDRESS_MARKERS)
+        or bool(re.search(r"\b(?:st|rd|blk|chawk|chowk|bldg|society)\b", lower))
+        or (bool(re.search(r"\bpata\b", lower)) and not _PATA_UNKNOWN_RE.search(lower))
     )
 
     if invalid_calendar_date:
@@ -962,6 +982,15 @@ def run_rules_engine(
                 return RuleMatch(intent="prepaid", payload={"mode": "prepaid"})
             if decision.switch_intent == "rto":
                 return RuleMatch(intent="rto", payload={"reason": "customer_requested_return"})
+            if decision.switch_intent == "reattempt":
+                base_date = decision.updated_date or nearest_valid_ist_date(
+                    reference_today + timedelta(days=1), reference_today
+                )
+                return _build_reattempt_match(
+                    base_date,
+                    decision.updated_slot,
+                    date_explicit=(decision.updated_date is not None),
+                )
             if decision.needs_new_schedule:
                 return RuleMatch(intent="request_new_schedule")
             if pending_action == "reattempt" and (
