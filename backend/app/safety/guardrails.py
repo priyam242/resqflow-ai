@@ -40,19 +40,23 @@ _ABUSE_PHRASES = (
 
 _OPT_OUT_PHRASES = (
     "stop messaging",
+    "stop messages",
     "stop sending",
     "don't message",
     "do not message",
     "unsubscribe",
     "opt out",
     "opt-out",
+    "band karo",
     "bhejna band karo",
     "message band karo",
     "message mat bhejo",
     "मैसेज मत भेजो",
     "मैसेज बंद",
+    "बंद करो",
     "செய்தி அனுப்பாதீர்கள்",
     "நிறுத்துங்கள்",
+    "நிறுத்து",
 )
 
 _EXACT_STOP_RE = re.compile(r"^\s*stop[\s!.,?]*$", re.IGNORECASE)

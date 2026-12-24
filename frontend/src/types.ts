@@ -137,11 +137,14 @@ export interface IntegrationsHealthResponse {
     last_success_at: string | null;
     last_failure_at: string | null;
     total_recorded_attempts: number;
+    verified_successful_calls?: number;
     successful_calls: number;
     failed_calls: number;
     rate_limited_calls: number;
+    historical_invocations_db?: number;
     fallback_invocations_db: number;
     successful_ai_replies_db: number;
+    non_reply_or_rejected_calls_db?: number;
     estimated_cost_inr: number;
     last_error_category: string | null;
     telemetry_note: string;

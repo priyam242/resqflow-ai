@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..models.conversation import Conversation, Message
@@ -31,8 +33,70 @@ def _is_stale(dt: datetime | None, *, now: datetime | None = None, hours: int = 
     norm = _ensure_utc(dt)
     if norm is None:
         return False
-    ref = now or utc_now()
+    ref = _ensure_utc(now) or utc_now()
+    # Future clock skew beyond 5 min cannot be treated as fresh or stale; handled by caller.
+    if norm > ref + timedelta(minutes=5):
+        return True
     return (ref - norm) > timedelta(hours=hours)
+
+
+def _ensure_health_row(db: Session, subsystem: str) -> IntegrationHealthRecord:
+    """Safely fetch or create a telemetry row across SQLite and concurrent PostgreSQL sessions."""
+    existing_new = next(
+        (
+            obj
+            for obj in db.new
+            if isinstance(obj, IntegrationHealthRecord) and obj.subsystem == subsystem
+        ),
+        None,
+    )
+    if existing_new is not None:
+        return existing_new
+
+    row = db.get(IntegrationHealthRecord, subsystem)
+    if row is not None:
+        return row
+
+    bind = db.get_bind()
+    dialect = bind.dialect.name if bind is not None else "sqlite"
+    if dialect == "postgresql":
+        with db.begin_nested():
+            db.execute(
+                pg_insert(IntegrationHealthRecord)
+                .values(
+                    subsystem=subsystem,
+                    last_status="never_verified",
+                    total_attempts=0,
+                    total_successes=0,
+                    total_failures=0,
+                    total_rate_limits=0,
+                    details_json={},
+                )
+                .on_conflict_do_nothing(index_elements=["subsystem"])
+            )
+        row = db.get(IntegrationHealthRecord, subsystem)
+        if row is not None:
+            return row
+
+    candidate = IntegrationHealthRecord(
+        subsystem=subsystem,
+        last_status="never_verified",
+        total_attempts=0,
+        total_successes=0,
+        total_failures=0,
+        total_rate_limits=0,
+        details_json={},
+    )
+    try:
+        with db.begin_nested():
+            db.add(candidate)
+            db.flush()
+        return candidate
+    except IntegrityError:
+        row = db.get(IntegrationHealthRecord, subsystem)
+        if row is None:
+            raise
+        return row
 
 
 def record_integration_event(
@@ -53,27 +117,7 @@ def record_integration_event(
         return
     try:
         now = utc_now()
-        row = next(
-            (
-                obj
-                for obj in db.new
-                if isinstance(obj, IntegrationHealthRecord) and obj.subsystem == subsystem
-            ),
-            None,
-        )
-        if row is None:
-            row = db.get(IntegrationHealthRecord, subsystem)
-        if row is None:
-            row = IntegrationHealthRecord(
-                subsystem=subsystem,
-                last_status="never_verified",
-                total_attempts=0,
-                total_successes=0,
-                total_failures=0,
-                total_rate_limits=0,
-                details_json={},
-            )
-            db.add(row)
+        row = _ensure_health_row(db, subsystem)
 
         row.last_attempt_at = now
         row.total_attempts = int(row.total_attempts or 0) + 1
@@ -151,28 +195,59 @@ def _classify_provider_state(
     *,
     configured: bool,
     record: IntegrationHealthRecord | None,
-    has_historical_success: bool = False,
+    fallback_success_at: datetime | None = None,
+    has_unverified_historical_activity: bool = False,
+    neutral_empty_status: str | None = None,
     now: datetime | None = None,
 ) -> tuple[str, bool]:
-    ref = now or utc_now()
+    ref = _ensure_utc(now) or utc_now()
     if not configured:
         return "unavailable", False
+
     if record is None or record.last_attempt_at is None:
-        if has_historical_success:
-            return "stale_evidence", True
+        fb_utc = _ensure_utc(fallback_success_at)
+        if fb_utc is not None:
+            if fb_utc > ref + timedelta(minutes=5):
+                return "historical_timestamp_unavailable", False
+            if _is_stale(fb_utc, now=ref):
+                return "stale_evidence", True
+            return "recently_successful", False
+        if has_unverified_historical_activity:
+            return "historical_timestamp_unavailable", False
+        if neutral_empty_status:
+            return neutral_empty_status, False
         return "configured_unverified", False
 
     last_attempt = _ensure_utc(record.last_attempt_at)
     last_success = _ensure_utc(record.last_success_at)
     last_failure = _ensure_utc(record.last_failure_at)
-    stale = _is_stale(last_success or last_attempt, now=ref)
 
-    if record.last_status == "rate_limited" and last_failure and (last_success is None or last_failure >= last_success):
+    # Prefer recorded telemetry success timestamp; fall back safely if historical write ts is newer.
+    effective_success = last_success
+    fb_utc = _ensure_utc(fallback_success_at)
+    if fb_utc is not None and fb_utc <= ref + timedelta(minutes=5):
+        if effective_success is None or fb_utc > effective_success:
+            effective_success = fb_utc
+
+    ref_ts = effective_success or last_attempt
+    if ref_ts is not None and ref_ts > ref + timedelta(minutes=5):
+        return "historical_timestamp_unavailable", False
+    stale = _is_stale(ref_ts, now=ref)
+
+    if (
+        record.last_status == "rate_limited"
+        and last_failure
+        and (effective_success is None or last_failure >= effective_success)
+    ):
         return "rate_limited", stale
-    if record.last_status in {"failed", "unavailable"} and last_failure and (last_success is None or last_failure >= last_success):
+    if (
+        record.last_status in {"failed", "unavailable"}
+        and last_failure
+        and (effective_success is None or last_failure >= effective_success)
+    ):
         return "last_attempt_failed", stale
-    if last_success is not None:
-        if stale:
+    if effective_success is not None:
+        if _is_stale(effective_success, now=ref):
             return "stale_evidence", True
         return "recently_successful", False
     return "configured_unverified", stale
@@ -228,15 +303,19 @@ def build_integrations_health_report(
         default=None,
     )
 
-    # Gemini observability (never infer provider health from API key presence alone)
+    # Gemini observability (never infer provider health from API key presence or invocation count alone)
     gem_rec = records.get("gemini")
     gem_state, gem_stale = _classify_provider_state(
         configured=bool(gemini_info.get("configured")),
         record=gem_rec,
-        has_historical_success=conv_llm_calls > 0,
+        has_unverified_historical_activity=conv_llm_calls > 0,
         now=now,
     )
     gem_details = dict(gem_rec.details_json or {}) if gem_rec else {}
+    verified_gem_attempts = int(gem_rec.total_attempts) if gem_rec else 0
+    verified_gem_successes = int(gem_rec.total_successes) if gem_rec else 0
+    verified_gem_failures = int(gem_rec.total_failures) if gem_rec else 0
+    verified_gem_rate_limits = int(gem_rec.total_rate_limits) if gem_rec else 0
     gemini_health = {
         "configured": bool(gemini_info.get("configured")),
         "model": gemini_info.get("model"),
@@ -246,20 +325,23 @@ def build_integrations_health_report(
         "last_attempted_at": _ensure_utc(gem_rec.last_attempt_at).isoformat() if gem_rec and gem_rec.last_attempt_at else None,
         "last_success_at": _ensure_utc(gem_rec.last_success_at).isoformat() if gem_rec and gem_rec.last_success_at else None,
         "last_failure_at": _ensure_utc(gem_rec.last_failure_at).isoformat() if gem_rec and gem_rec.last_failure_at else None,
-        "total_recorded_attempts": int(gem_rec.total_attempts) if gem_rec else conv_llm_calls,
-        "successful_calls": int(gem_rec.total_successes) if gem_rec else conv_llm_calls,
-        "failed_calls": int(gem_rec.total_failures) if gem_rec else 0,
-        "rate_limited_calls": int(gem_rec.total_rate_limits) if gem_rec else 0,
+        "total_recorded_attempts": verified_gem_attempts,
+        "verified_successful_calls": verified_gem_successes,
+        "successful_calls": verified_gem_successes,
+        "failed_calls": verified_gem_failures,
+        "rate_limited_calls": verified_gem_rate_limits,
+        "historical_invocations_db": conv_llm_calls,
         "fallback_invocations_db": conv_llm_calls,
         "successful_ai_replies_db": successful_llm_replies,
+        "non_reply_or_rejected_calls_db": max(conv_llm_calls - successful_llm_replies, 0),
         "estimated_cost_inr": round(float(gem_details.get("total_cost_inr", conv_llm_cost)), 6),
         "last_error_category": gem_rec.last_error_category if gem_rec else None,
         "telemetry_note": (
-            "Tracks persisted Gemini attempts & DB conversation fallbacks without live dashboard probe calls."
+            "Separates verified provider telemetry (UTC timestamps) from historical DB invocation counts; makes zero live dashboard probe calls."
         ),
     }
 
-    # Official TMS observability: separate read, write, and reconciliation
+    # Official TMS observability: strictly separate read, write, and reconciliation
     tms_read_rec = records.get("tms_read")
     tms_write_rec = records.get("tms_write")
     tms_rec_rec = records.get("tms_reconcile")
@@ -274,14 +356,32 @@ def build_integrations_health_report(
     write_state, write_stale = _classify_provider_state(
         configured=tms_base_only,
         record=tms_write_rec,
-        has_historical_success=bool(write_success_rows),
+        fallback_success_at=last_idem_success_dt,
+        has_unverified_historical_activity=bool(write_success_rows),
         now=now,
     )
     rec_state, rec_stale = _classify_provider_state(
         configured=tms_base_only,
         record=tms_rec_rec,
-        has_historical_success=bool(reconciled_rows),
+        fallback_success_at=last_reconcile_dt,
+        has_unverified_historical_activity=bool(reconciled_rows),
+        neutral_empty_status="no_reconciliation_recorded",
         now=now,
+    )
+
+    # Compute effective TMS write timestamp safely without letting future timestamps show fresh
+    raw_write_ts = (
+        _ensure_utc(tms_write_rec.last_success_at)
+        if tms_write_rec and tms_write_rec.last_success_at
+        else last_idem_success_dt
+    )
+    if raw_write_ts and last_idem_success_dt and last_idem_success_dt <= now + timedelta(minutes=5):
+        if raw_write_ts < last_idem_success_dt:
+            raw_write_ts = last_idem_success_dt
+    effective_write_ts_iso = (
+        raw_write_ts.isoformat()
+        if raw_write_ts is not None and raw_write_ts <= now + timedelta(minutes=5)
+        else None
     )
 
     write_details = dict(tms_write_rec.details_json or {}) if tms_write_rec else {}
@@ -303,11 +403,7 @@ def build_integrations_health_report(
         "write_connectivity": {
             "status": write_state,
             "stale": write_stale,
-            "last_success_at": (
-                _ensure_utc(tms_write_rec.last_success_at).isoformat()
-                if tms_write_rec and tms_write_rec.last_success_at
-                else (last_idem_success_dt.isoformat() if last_idem_success_dt else None)
-            ),
+            "last_success_at": effective_write_ts_iso,
             "last_attempt_at": _ensure_utc(tms_write_rec.last_attempt_at).isoformat() if tms_write_rec and tms_write_rec.last_attempt_at else None,
             "persisted_succeeded_writes": len(write_success_rows),
             "persisted_failed_or_pending_writes": len(write_fail_rows),
@@ -332,6 +428,8 @@ def build_integrations_health_report(
     sched_rec = records.get("scheduler")
     sched_details = dict(sched_rec.details_json or {}) if sched_rec else {}
     sched_stale = _is_stale(sched_rec.last_success_at if sched_rec else None, now=now)
+    sched_trigger = (sched_rec.last_trigger_source if sched_rec else None) or "none_recorded"
+    is_auto_cron = sched_trigger == "github_actions_schedule"
     sched_status = "never_verified"
     if sched_rec and sched_rec.last_attempt_at:
         if sched_rec.last_status == "skipped":
@@ -339,7 +437,10 @@ def build_integrations_health_report(
         elif sched_rec.last_status == "failed":
             sched_status = "failed"
         elif sched_rec.last_success_at:
-            sched_status = "stale_evidence" if sched_stale else "recently_successful"
+            if not is_auto_cron and sched_trigger in {"github_actions_manual", "github_actions_workflow_dispatch"}:
+                sched_status = "manual_only_schedule_unverified"
+            else:
+                sched_status = "stale_evidence" if sched_stale else "recently_successful"
 
     scheduler_health = {
         "automation_method": "External scheduler (GitHub Actions / Cron endpoint)",
@@ -348,11 +449,12 @@ def build_integrations_health_report(
         "external_trigger_configured": bool(settings.MAINTENANCE_TRIGGER_TOKEN.strip()),
         "configured_schedule": "Every 15 minutes (cron: */15 * * * *)" if bool(settings.MAINTENANCE_TRIGGER_TOKEN.strip()) else "Unconfigured / manual only",
         "status": sched_status,
+        "automatic_schedule_verified": bool(is_auto_cron and sched_rec and sched_rec.last_success_at and not sched_stale),
         "stale": sched_stale,
         "last_request_at": _ensure_utc(sched_rec.last_attempt_at).isoformat() if sched_rec and sched_rec.last_attempt_at else None,
         "last_success_at": _ensure_utc(sched_rec.last_success_at).isoformat() if sched_rec and sched_rec.last_success_at else None,
         "last_duration_ms": sched_rec.last_duration_ms if sched_rec else None,
-        "last_trigger_source": (sched_rec.last_trigger_source if sched_rec else None) or "none_recorded",
+        "last_trigger_source": sched_trigger,
         "last_error_category": sched_rec.last_error_category if sched_rec else None,
         "concurrency_mode": sched_details.get("concurrency_mode") or "unknown",
         "last_counts": {

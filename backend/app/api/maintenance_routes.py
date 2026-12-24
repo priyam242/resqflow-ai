@@ -43,6 +43,7 @@ def require_maintenance_token(
 
 _ALLOWED_TRIGGER_SOURCES = {
     "github_actions_schedule",
+    "github_actions_manual",
     "github_actions_workflow_dispatch",
 }
 

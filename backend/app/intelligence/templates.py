@@ -170,6 +170,99 @@ def ask_slot_or_date(lang: LanguageCode) -> str:
     )
 
 
+def ask_slot_for_date(
+    date_str: str,
+    lang: LanguageCode,
+    *,
+    exact_time: str | None = None,
+    ambiguous_hour: bool = False,
+) -> str:
+    if ambiguous_hour and exact_time:
+        return _pick(
+            lang,
+            {
+                "en": f"For {date_str}, did you mean {exact_time} in the morning or evening?",
+                "hi": f"{date_str} को {exact_time} से आपका मतलब सुबह है या शाम?",
+                "hinglish": f"{date_str} ko {exact_time} ka matlab subah (morning) hai ya shaam (evening)?",
+                "ta": f"{date_str} அன்று {exact_time} என்பது காலையா அல்லது மாலையா?",
+            },
+        )
+    return _pick(
+        lang,
+        {
+            "en": f"Which slot works best on {date_str}: morning, afternoon, or evening?",
+            "hi": f"{date_str} को आपको कौन सा समय (सुबह, दोपहर, या शाम) सुविधाजनक रहेगा?",
+            "hinglish": f"{date_str} ke liye kaunsa slot theek rahega — subah (morning), dopahar (afternoon), ya shaam (evening)?",
+            "ta": f"{date_str} அன்று காலை, மதியம், அல்லது மாலை — எது வசதியாக இருக்கும்?",
+        },
+    )
+
+
+def ask_date_for_slot(slot: str, lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": f"Got it ({slot} slot). Which day works best (today to +3 days, Mon–Sat)?",
+            "hi": f"ठीक है ({slot} स्लॉट)। कृपया बताएं किस दिन (आज से 3 दिन के भीतर, सोम–शनि) डिलीवरी करें?",
+            "hinglish": f"Samajh gaya ({slot} slot). Kis din delivery chahiye (aaj se 3 din ke andar, Mon-Sat)?",
+            "ta": f"புரிந்தது ({slot} நேரம்). எந்த நாள் (இன்று முதல் 3 நாட்களுக்குள், திங்கள்–சனி) வசதியாக இருக்கும்?",
+        },
+    )
+
+
+def confirm_reattempt_with_time_disclaimer(
+    date_str: str,
+    slot: str,
+    time_label: str,
+    lang: LanguageCode,
+) -> str:
+    return _pick(
+        lang,
+        {
+            "en": f"You requested delivery around {time_label}. We cannot guarantee an exact minute/hour, but we can schedule the {slot} slot on {date_str}. Reply 'Yes' to confirm.",
+            "hi": f"आपने {time_label} के आसपास डिलीवरी चाही है। हम सटीक समय की गारंटी नहीं दे सकते, लेकिन {date_str} ({slot} स्लॉट) शेड्यूल कर सकते हैं। क्या हम कन्फर्म कर दें? 'हाँ' लिखें।",
+            "hinglish": f"Aap {date_str} {slot} ({time_label}) delivery chahte hain. Exact time guarantee nahi kar sakte, lekin {slot} slot schedule kar sakte hain. Kya {date_str} ({slot}) confirm kar dein? Reply 'Haan sahi hai'.",
+            "ta": f"{time_label} மணியளவில் டெலிவரி கேட்டுள்ளீர்கள். சரியான நிமிடத்திற்கு உத்தரவாதம் தர முடியாது, ஆனால் {date_str} ({slot}) ஸ்லாட்டை அமைக்கலாம். உறுதிப்படுத்த 'ஆம், சரி' என பதிலளிக்கவும்.",
+        },
+    )
+
+
+def elapsed_slot_today(date_str: str, slot: str, lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": f"Today's {slot} window ({date_str}) has already passed. Would you like an evening slot today or delivery tomorrow?",
+            "hi": f"आज का {slot} समय ({date_str}) बीत चुका है। क्या आप आज शाम या कल का कोई स्लॉट चुनना चाहेंगे?",
+            "hinglish": f"Aaj ka {slot} slot ({date_str}) already nikal chuka hai. Kya aap aaj evening ya kal koi aur slot chahenge?",
+            "ta": f"இன்றைய {slot} நேரம் ({date_str}) கடந்துவிட்டது. இன்று மாலை அல்லது நாளை வேறு நேரம் வேண்டுமா?",
+        },
+    )
+
+
+def invalid_calendar_date(lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": "That calendar date does not look valid. Please pick an eligible day between today and +3 days (Mon–Sat).",
+            "hi": "यह कैलेंडर तारीख मान्य नहीं है। कृपया आज से 3 दिन के भीतर (सोम–शनि) कोई सही तारीख बताएं।",
+            "hinglish": "Yeh calendar date sahi nahi lag rahi. Please aaj se 3 din ke andar (Mon-Sat) koi valid din batayein.",
+            "ta": "இந்தத் தேதி சரியானதாகத் தெரியவில்லை. இன்று முதல் 3 நாட்களுக்குள் (திங்கள்–சனி) சரியான நாளைத் தெரிவிக்கவும்.",
+        },
+    )
+
+
+def clarify_options_step2(lang: LanguageCode) -> str:
+    return _pick(
+        lang,
+        {
+            "en": "I still didn't catch a valid option. Reply with one of these: 1) Tomorrow morning  2) Tomorrow evening  3) Online payment link  4) Human agent.",
+            "hi": "कृपया स्पष्ट विकल्प चुनें: 1) कल सुबह  2) कल शाम  3) ऑनलाइन पेमेंट लिंक  4) एजेंट से बात करें।",
+            "hinglish": "Please ek option choose karein: 1) Kal subah  2) Kal shaam  3) Online payment link  4) Human agent se baat.",
+            "ta": "தயவுசெய்து ஒரு விருப்பத்தைத் தேர்வு செய்யவும்: 1) நாளை காலை  2) நாளை மாலை  3) ஆன்லைன் கட்டணம்  4) மனித உதவி.",
+        },
+    )
+
+
 def action_completed(action: str, detail: str, lang: LanguageCode) -> str:
     return _pick(
         lang,

@@ -60,11 +60,15 @@ _AFFIRMATIVE_EXACT: frozenset[str] = frozenset(
         "haan bhai",
         "haan kar do",
         "haan kardo",
+        "haan krdo",
         "haan pakka",
         "haan pakka kar do",
         "haan pakka kardo",
+        "haan pakka krdo",
+        "pakka",
         "pakka kar do",
         "pakka kardo",
+        "pakka krdo",
         "ji haan",
         "ji han",
         "ji",
@@ -81,6 +85,7 @@ _AFFIRMATIVE_EXACT: frozenset[str] = frozenset(
         "ji bilkul",
         "kar do",
         "kardo",
+        "krdo",
         "kar dijiye",
         "haan confirm kar do",
         "confirm kar do",
@@ -198,7 +203,7 @@ _CONTRASTIVE_RE = re.compile(
 
 _HUMAN_REQUEST_RE = re.compile(
     r"(?:"
-    r"\b(?:talk\s+to\s+(?:a\s+)?(?:human|agent|person|executive|representative)|human\s+agent|customer\s+care|agent\s+se\s+baat|operator\s+se\s+baat)\b|"
+    r"\b(?:talk\s+to\s+(?:a\s+)?(?:human|agent|person|executive|representative)|human\s+(?:agent|help|support)|customer\s+care|agent\s+se\s+baat|operator\s+se\s+baat|human\s+se\s+baat(?:\s+karni\s+hai)?)\b|"
     r"कस्टमर\s*केयर|एजेंट\s*से\s*बात|इंसान\s*से\s*बात|मानव\s*सहायता|"
     r"மனித\s*உதவி|ஏஜென்ட்"
     r")",
@@ -353,6 +358,19 @@ def classify_confirmation_reply(
             reason="switch_to_rto",
         )
 
+    if pending_action == "prepaid" and re.search(
+        r"\b(?:payment|prepaid|online)\b.{0,12}\b(?:nahi|nahin|mat|not)\b|\bcash\s+(?:dunga|doonga|dega|denge|on\s+delivery|cod)\b",
+        norm,
+        re.IGNORECASE,
+    ):
+        return ConfirmationDecision(
+            category="NEGATIVE",
+            normalized_text=norm,
+            has_question_mark=has_q,
+            switch_intent="cod_reattempt",
+            reason="rejected_prepaid_for_cod",
+        )
+
     if pending_action == "reattempt":
         has_neg = bool(_STRONG_NEGATION_RE.search(norm))
         has_contrast = bool(_CONTRASTIVE_RE.search(text) or _CONTRASTIVE_RE.search(norm))
@@ -360,8 +378,24 @@ def classify_confirmation_reply(
             # If negative/contrastive rejects date/slot WITHOUT giving a valid replacement, require fresh schedule!
             # Example: "Yes but not tomorrow", "Haan lekin kal nahi", "हाँ, लेकिन शाम को नहीं।", "நாளை வேண்டாம்"
             # Wait: distinguish "No, I meant evening" (positive slot override) vs "हाँ, लेकिन शाम को नहीं।" (negated slot)!
+            if has_neg and extracted_slot is not None and re.search(
+                r"(?:morning|afternoon|evening|subah|subhe|subha|dopahar|dopher|shaam|sham|sam|सुबह|दोपहर|शाम|காலை|மதியம்|மாலை)\s*(?:ko|mein|me|को|में)?\s*(?:nahi|nahin|mat|नहीं|मत|வேண்டாம்)",
+                text,
+                re.IGNORECASE,
+            ) and not re.search(
+                r"(?:nahi|nahin|not|नहीं)\s*[, ]*(?:morning|afternoon|evening|subah|subhe|subha|dopahar|dopher|shaam|sham|sam|सुबह|दोपहर|शाम)",
+                text,
+                re.IGNORECASE,
+            ):
+                return ConfirmationDecision(
+                    category="CORRECTION",
+                    normalized_text=norm,
+                    has_question_mark=has_q,
+                    needs_new_schedule=True,
+                    reason="rejected_slot_needs_new_schedule",
+                )
             if has_neg and extracted_date is None and extracted_slot is not None:
-                # Check if slot came from contrastive rejection like "shyam ko nahi" vs "No, I meant evening"
+                # Check if slot came from contrastive rejection like "shyam ko nahi" vs "shaam nahi subah"
                 if re.search(
                     r"(?:morning|afternoon|evening|subah|dopahar|shaam|sham|सुबह|दोपहर|शाम|காலை|மதியம்|மாலை)\s*(?:ko|mein|me|को|में)?\s*(?:nahi|nahin|mat|नहीं|मत|வேண்டாம்)",
                     text,
@@ -371,29 +405,41 @@ def classify_confirmation_reply(
                     text,
                     re.IGNORECASE,
                 ):
+                    if not re.search(
+                        r"(?:nahi|nahin|mat|not)\s+(?:morning|afternoon|evening|subah|subhe|subha|dopahar|dopher|shaam|sham|sam)",
+                        text,
+                        re.IGNORECASE,
+                    ):
+                        return ConfirmationDecision(
+                            category="CORRECTION",
+                            normalized_text=norm,
+                            has_question_mark=has_q,
+                            needs_new_schedule=True,
+                            reason="rejected_slot_needs_new_schedule",
+                        )
+            if has_neg and extracted_date is not None and re.search(
+                r"(?:(?:today|tomorrow|kal|kl|aaj|aj|कल|आज|நாளை)[^,।]{0,12}(?:nahi|nahin|mat|not|नहीं|मत|வேண்டாம்)|(?:not|no)\s+(?:today|tomorrow))",
+                text,
+                re.IGNORECASE,
+            ) and not re.search(
+                r"(?:parso|prso|parson|day\s+after|परसों|நாளை மறுநாள்|(?:nahi|not)\s+(?:aaj|aj|today)\s+(?:nahi|not)\s+(?:kal|kl|tomorrow))",
+                text,
+                re.IGNORECASE,
+            ):
+                # Check whether a replacement day appeared AFTER negating an earlier day ("aaj nahi kal").
+                after_neg = re.search(
+                    r"\b(?:aaj|aj|today|kal|kl|tomorrow)\b[^,।]{0,12}\b(?:nahi|nahin|mat|not)\s+(?:kal|kl|parso|prso|tomorrow|day\s+after)",
+                    text,
+                    re.IGNORECASE,
+                )
+                if not after_neg:
                     return ConfirmationDecision(
                         category="CORRECTION",
                         normalized_text=norm,
                         has_question_mark=has_q,
                         needs_new_schedule=True,
-                        reason="rejected_slot_needs_new_schedule",
+                        reason="rejected_day_needs_new_schedule",
                     )
-            if has_neg and extracted_date is not None and re.search(
-                r"(?:(?:today|tomorrow|kal|aaj|कल|आज|நாளை)[^,।]{0,12}(?:nahi|nahin|mat|not|नहीं|मत|வேண்டாம்)|(?:not|no)\s+(?:today|tomorrow))",
-                text,
-                re.IGNORECASE,
-            ) and not re.search(
-                r"(?:parso|day\s+after|परसों|நாளை மறுநாள்)",
-                text,
-                re.IGNORECASE,
-            ):
-                return ConfirmationDecision(
-                    category="CORRECTION",
-                    normalized_text=norm,
-                    has_question_mark=has_q,
-                    needs_new_schedule=True,
-                    reason="rejected_day_needs_new_schedule",
-                )
 
             return ConfirmationDecision(
                 category="CORRECTION",

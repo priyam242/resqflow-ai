@@ -51,14 +51,75 @@ class ConversationOrchestrator:
         tms_client: TmsClient,
         *,
         today_ist_fn: Callable[[], date] | None = None,
+        now_ist_fn: Callable[[], datetime] | None = None,
         llm_transport: httpx.AsyncBaseTransport | None = None,
         llm_api_key: str | None = None,
     ) -> None:
         self.db = db
         self.tms_client = tms_client
-        self._today_ist_fn = today_ist_fn or (lambda: datetime.now(IST_TZ).date())
+        self._now_ist_fn = now_ist_fn
+        self._custom_today_only = today_ist_fn is not None and now_ist_fn is None
+        self._today_ist_fn = today_ist_fn or (
+            (lambda: now_ist_fn().date()) if now_ist_fn is not None else (lambda: datetime.now(IST_TZ).date())
+        )
         self._llm_transport = llm_transport
         self._llm_api_key = llm_api_key
+
+    def _current_ist_datetime(self) -> datetime | None:
+        if self._now_ist_fn is not None:
+            return self._now_ist_fn()
+        if not self._custom_today_only:
+            return datetime.now(IST_TZ)
+        return None
+
+    def _prior_clarify_turns(self, conversation: Conversation) -> int:
+        count = 0
+        for msg in conversation.messages or ():
+            if msg.sender == "agent" and (
+                (msg.intent_detected or "").startswith("clarify")
+                or msg.intent_detected in {"ask_slot_for_date", "ask_date_for_slot", "invalid_calendar_date"}
+            ):
+                count += 1
+        return count
+
+    def _respond_with_clarify_ladder(
+        self,
+        conversation: Conversation,
+        shipment: Shipment,
+        lang: LanguageCode,
+        *,
+        primary_reply: str | None = None,
+        intent_detected: str = "clarify",
+        resolution_source: str = "template",
+        clear_pending: bool = False,
+    ) -> str:
+        """Vary clarification responses across repeated turns so the bot never repeats identically."""
+        if clear_pending:
+            conversation.pending_action = None
+            conversation.pending_payload_json = None
+            conversation.state = "awaiting_reply"
+
+        agent_msgs = [m.text for m in (conversation.messages or ()) if m.sender == "agent"]
+        last_agent_text = agent_msgs[-1] if agent_msgs else ""
+        candidates = [
+            primary_reply or templates.clarify_delivery(lang),
+            templates.clarify_options_step2(lang),
+            templates.ask_slot_or_date(lang),
+        ]
+        if primary_reply and primary_reply != last_agent_text:
+            reply = primary_reply
+        else:
+            reply = next((cand for cand in candidates if cand != last_agent_text), candidates[1])
+
+        self._save_message(
+            conversation,
+            sender="agent",
+            text=reply,
+            intent_detected=intent_detected,
+            resolution_source=resolution_source,
+        )
+        self.db.commit()
+        return reply
 
     def _get_brand_config(self, brand: str | None) -> BrandConfig | None:
         if not brand:
@@ -638,14 +699,32 @@ class ConversationOrchestrator:
         # Step 2: 3-Gate Adaptive Intelligence Routing.
         today_ist = self._today_ist_fn()
         resolution_source = "rule"
-        match = run_rules_engine(
-            customer_text,
-            state=conversation.state,
-            pending_action=conversation.pending_action,
-            pending_payload=conversation.pending_payload_json,
-            default_city=shipment.city,
-            today_ist=today_ist,
-        )
+        stripped_choice = customer_text.strip()
+        agent_history = [m.text for m in (conversation.messages or ()) if m.sender == "agent"]
+        last_agent_msg = agent_history[-1] if agent_history else ""
+        match: RuleMatch | None = None
+        if "1)" in last_agent_msg and stripped_choice in {"1", "2", "3", "4"}:
+            if stripped_choice in {"1", "2"}:
+                slot_choice = "morning" if stripped_choice == "1" else "evening"
+                target_d = nearest_valid_ist_date(today_ist + timedelta(days=1), today_ist)
+                match = RuleMatch(
+                    intent="reattempt",
+                    payload={"date": target_d.isoformat(), "slot": slot_choice, "date_explicitly_provided": True},
+                )
+            elif stripped_choice == "3":
+                match = RuleMatch(intent="prepaid", payload={"mode": "prepaid"})
+            elif stripped_choice == "4":
+                match = RuleMatch(intent="human_request")
+
+        if match is None:
+            match = run_rules_engine(
+                customer_text,
+                state=conversation.state,
+                pending_action=conversation.pending_action,
+                pending_payload=conversation.pending_payload_json,
+                default_city=shipment.city,
+                today_ist=today_ist,
+            )
 
         if match is None:
             approved_hit = lookup_approved_pattern(
@@ -700,15 +779,13 @@ class ConversationOrchestrator:
                     summary=f"Skipped external AI call ({block_reason}).",
                     metadata={"reason": block_reason},
                 )
-                reply = templates.clarify_delivery(lang)
-                self._save_message(
+                reply = self._respond_with_clarify_ladder(
                     conversation,
-                    sender="agent",
-                    text=reply,
+                    shipment,
+                    lang,
                     intent_detected="clarify_privacy_safe",
                     resolution_source="template",
                 )
-                self.db.commit()
                 return [reply]
 
             llm_res = await call_gemini_fallback(
@@ -775,16 +852,25 @@ class ConversationOrchestrator:
                         )
 
         # Step 3: Deterministic Confirmation & Action Execution.
-        if match is None:
-            reply = templates.clarify_delivery(lang)
-            self._save_message(
+        if match is None or match.intent == "clarify":
+            reply = self._respond_with_clarify_ladder(
                 conversation,
-                sender="agent",
-                text=reply,
+                shipment,
+                lang,
                 intent_detected="clarify",
-                resolution_source="template",
+                resolution_source="template" if match is None else resolution_source,
             )
-            self.db.commit()
+            return [reply]
+
+        if match.intent == "invalid_calendar_date":
+            reply = self._respond_with_clarify_ladder(
+                conversation,
+                shipment,
+                lang,
+                primary_reply=templates.invalid_calendar_date(lang),
+                intent_detected="invalid_calendar_date",
+                resolution_source=resolution_source,
+            )
             return [reply]
 
         if (
@@ -898,8 +984,40 @@ class ConversationOrchestrator:
         if match.intent == "reattempt":
             chosen_date = str(match.payload.get("date") or "").strip()
             chosen_slot = match.payload.get("slot")
+            exact_time = match.payload.get("exact_time")
+            explicit_hour_24 = match.payload.get("explicit_hour_24")
+            ambiguous_hour = bool(match.payload.get("ambiguous_hour"))
+            date_explicitly_provided = bool(match.payload.get("date_explicitly_provided", True))
+
             if not chosen_date:
                 return [self._clarify_and_clear_pending(conversation, lang)]
+
+            # Check if requested time on today's IST date has already elapsed.
+            now_ist_dt = self._current_ist_datetime()
+            if (
+                not match.validation_error
+                and chosen_date == today_ist.isoformat()
+                and explicit_hour_24 is not None
+                and now_ist_dt is not None
+                and (now_ist_dt.hour, now_ist_dt.minute) >= (int(explicit_hour_24), 0)
+            ):
+                conversation.pending_action = "reattempt"
+                conversation.pending_payload_json = {"date": chosen_date}
+                conversation.state = "awaiting_slot"
+                reply = self._respond_with_clarify_ladder(
+                    conversation,
+                    shipment,
+                    lang,
+                    primary_reply=templates.elapsed_slot_today(
+                        chosen_date,
+                        str(chosen_slot or (f"{exact_time}" if exact_time else "selected")),
+                        lang,
+                    ),
+                    intent_detected="elapsed_slot_today",
+                    resolution_source=resolution_source,
+                )
+                return [reply]
+
             if match.validation_error:
                 conversation.pending_action = "reattempt"
                 conversation.pending_payload_json = {
@@ -911,10 +1029,47 @@ class ConversationOrchestrator:
                     chosen_date, chosen_slot or "morning", lang
                 )
             elif not chosen_slot:
+                if date_explicitly_provided or conversation.state == "awaiting_slot":
+                    conversation.pending_action = "reattempt"
+                    conversation.pending_payload_json = {"date": chosen_date}
+                    conversation.state = "awaiting_slot"
+                    slot_prompt = templates.ask_slot_for_date(
+                        chosen_date,
+                        lang,
+                        exact_time=str(exact_time) if exact_time else None,
+                        ambiguous_hour=ambiguous_hour,
+                    )
+                    reply = self._respond_with_clarify_ladder(
+                        conversation,
+                        shipment,
+                        lang,
+                        primary_reply=slot_prompt,
+                        intent_detected="ask_slot_for_date",
+                        resolution_source=resolution_source,
+                    )
+                    return [reply]
+                reply = self._respond_with_clarify_ladder(
+                    conversation,
+                    shipment,
+                    lang,
+                    primary_reply=templates.ask_slot_or_date(lang),
+                    intent_detected="clarify",
+                    resolution_source=resolution_source,
+                )
+                return [reply]
+            elif not date_explicitly_provided and conversation.state != "awaiting_slot":
                 conversation.pending_action = "reattempt"
-                conversation.pending_payload_json = {"date": chosen_date}
-                conversation.state = "awaiting_slot"
-                reply = templates.ask_slot_or_date(lang)
+                conversation.pending_payload_json = {"slot": str(chosen_slot)}
+                conversation.state = "awaiting_date"
+                reply = self._respond_with_clarify_ladder(
+                    conversation,
+                    shipment,
+                    lang,
+                    primary_reply=templates.ask_date_for_slot(str(chosen_slot), lang),
+                    intent_detected="ask_date_for_slot",
+                    resolution_source=resolution_source,
+                )
+                return [reply]
             else:
                 conversation.pending_action = "reattempt"
                 conversation.pending_payload_json = {
@@ -922,7 +1077,15 @@ class ConversationOrchestrator:
                     "slot": chosen_slot,
                 }
                 conversation.state = "awaiting_confirmation"
-                reply = templates.confirm_reattempt(chosen_date, str(chosen_slot), lang)
+                if exact_time:
+                    reply = templates.confirm_reattempt_with_time_disclaimer(
+                        chosen_date,
+                        str(chosen_slot),
+                        str(exact_time),
+                        lang,
+                    )
+                else:
+                    reply = templates.confirm_reattempt(chosen_date, str(chosen_slot), lang)
 
         elif match.intent == "address_update":
             pincode = str(match.payload.get("pincode", "")).strip()

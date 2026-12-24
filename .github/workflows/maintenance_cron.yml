@@ -35,7 +35,13 @@ jobs:
           TRIGGER_EVENT: ${{ github.event_name }}
         run: |
           TARGET_URL="${RESQFLOW_APP_URL%/}/api/maintenance/tick"
-          TRIGGER_SOURCE="github_actions_${TRIGGER_EVENT}"
+          if [ "$TRIGGER_EVENT" = "workflow_dispatch" ]; then
+            TRIGGER_SOURCE="github_actions_manual"
+          elif [ "$TRIGGER_EVENT" = "schedule" ]; then
+            TRIGGER_SOURCE="github_actions_schedule"
+          else
+            TRIGGER_SOURCE="github_actions_${TRIGGER_EVENT}"
+          fi
           HTTP_CODE=$(curl -sS -o /tmp/maint_resp.json -w "%{http_code}" \
             -X POST "$TARGET_URL" \
             -H "X-Maintenance-Token: $MAINTENANCE_TRIGGER_TOKEN" \

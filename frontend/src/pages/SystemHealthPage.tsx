@@ -44,31 +44,37 @@ function mapHealthVisual(
   opts?: { stale?: boolean; fallbackDisabled?: boolean }
 ): VisualStatus {
   if (opts?.fallbackDisabled || status === "disabled_by_design") {
-    return { label: "Intentionally Disabled", tone: "slate", icon: "off" };
+    return { label: "Disabled by design", tone: "slate", icon: "off" };
+  }
+  if (status === "no_reconciliation_recorded") {
+    return { label: "No reconciliation recorded", tone: "slate", icon: "off" };
+  }
+  if (status === "historical_timestamp_unavailable") {
+    return { label: "Historical Activity — Timestamp Unavailable", tone: "amber", icon: "warn" };
   }
   if (status === "recently_verified" || status === "recently_successful" || status === "polling_active") {
     if (opts?.stale) {
       return { label: "Stale Evidence (>24h)", tone: "amber", icon: "warn" };
     }
-    return { label: "Verified Healthy", tone: "emerald", icon: "ok" };
+    return { label: "Verified Recently", tone: "emerald", icon: "ok" };
   }
   if (status === "stale_evidence") {
     return { label: "Stale Evidence (>24h)", tone: "amber", icon: "warn" };
   }
   if (status === "configured_unverified" || status === "never_verified" || status === "idle_or_unverified") {
-    return { label: "Configured (Never Verified)", tone: "amber", icon: "warn" };
+    return { label: "Configured — Awaiting Verification", tone: "amber", icon: "warn" };
   }
   if (status === "skipped") {
     return { label: "Lock Skipped / Limited", tone: "amber", icon: "warn" };
   }
   if (status === "rate_limited") {
-    return { label: "Rate Limited (429)", tone: "red", icon: "err" };
+    return { label: "Rate Limited", tone: "red", icon: "err" };
   }
   if (status === "last_attempt_failed" || status === "failed") {
     return { label: "Last Attempt Failed", tone: "red", icon: "err" };
   }
   if (status === "unavailable") {
-    return { label: "Unavailable / Unconfigured", tone: "slate", icon: "off" };
+    return { label: "Not Configured", tone: "slate", icon: "off" };
   }
   return { label: status.replace(/_/g, " "), tone: "slate", icon: "warn" };
 }
@@ -237,17 +243,23 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
               </Badge>
             </div>
 
-            <dl className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
+            <dl className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
               <div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/50">
-                <dt className="text-[11px] text-slate-500 dark:text-slate-400">Recorded Calls</dt>
+                <dt className="text-[11px] text-slate-500 dark:text-slate-400">Verified Calls</dt>
                 <dd className="mt-0.5 font-semibold text-slate-900 dark:text-white">
-                  {ih ? `${ih.gemini.successful_calls} ok / ${ih.gemini.failed_calls} fail` : "N/A"}
+                  {ih ? `${ih.gemini.verified_successful_calls ?? ih.gemini.successful_calls} ok / ${ih.gemini.failed_calls} fail` : "N/A"}
                 </dd>
               </div>
               <div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/50">
-                <dt className="text-[11px] text-slate-500 dark:text-slate-400">Fallback / Replies</dt>
+                <dt className="text-[11px] text-slate-500 dark:text-slate-400">DB Invocations</dt>
                 <dd className="mt-0.5 font-semibold text-slate-900 dark:text-white">
-                  {ih ? `${ih.gemini.fallback_invocations_db} / ${ih.gemini.successful_ai_replies_db}` : "N/A"}
+                  {ih ? `${ih.gemini.historical_invocations_db ?? ih.gemini.fallback_invocations_db}` : "N/A"}
+                </dd>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/50">
+                <dt className="text-[11px] text-slate-500 dark:text-slate-400">AI Replies / Other</dt>
+                <dd className="mt-0.5 font-semibold text-slate-900 dark:text-white">
+                  {ih ? `${ih.gemini.successful_ai_replies_db} / ${ih.gemini.non_reply_or_rejected_calls_db ?? 0}` : "N/A"}
                 </dd>
               </div>
               <div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/50">
@@ -313,7 +325,10 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
                   vis: tmsRecVis,
                   ts: ih?.tms.reconciliation.last_success_at,
                   meta: ih
-                    ? `Persisted reconciled writes: ${ih.tms.reconciliation.persisted_reconciled_count}`
+                    ? ih.tms.reconciliation.persisted_reconciled_count === 0 &&
+                      ih.tms.reconciliation.status === "no_reconciliation_recorded"
+                      ? "No reconciliation events required yet"
+                      : `Persisted reconciled writes: ${ih.tms.reconciliation.persisted_reconciled_count}`
                     : "Unverified",
                 },
               ].map((sub) => (
@@ -324,7 +339,7 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
                   <div>
                     <div className="font-semibold text-slate-800 dark:text-slate-200">{sub.name}</div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {sub.meta} · Last OK: {sub.ts ? formatIstTimestamp(sub.ts) : "Never verified"}
+                      {sub.meta} · Last OK: {sub.ts ? formatIstTimestamp(sub.ts) : sub.vis.label === "No reconciliation recorded" ? "None recorded" : "Never verified"}
                     </div>
                   </div>
                   <Badge tone={sub.vis.tone}>{sub.vis.label}</Badge>
@@ -346,7 +361,9 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {ih?.scheduler.automation_method || "External scheduler"} · Internal worker:{" "}
-                    {runtimeStatus?.background_worker_enabled ? "Active" : "Disabled by design"}
+                    {runtimeStatus?.background_worker_enabled
+                      ? "Active"
+                      : "Disabled by design — External scheduler configured"}
                   </p>
                 </div>
               </div>
@@ -383,7 +400,9 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
                 <dd className="mt-0.5 flex flex-wrap items-center gap-1.5">
                   <Badge tone={pollingVis.tone}>{ih?.ingestion.mode || "Polling"}</Badge>
                   <Badge tone={runtimeStatus?.webhook_enabled ? "amber" : "slate"}>
-                    Webhook: {runtimeStatus?.webhook_enabled ? "Configured" : "Disabled"}
+                    {runtimeStatus?.webhook_enabled
+                      ? "Webhook: Configured"
+                      : "Disabled by design — Polling mode configured"}
                   </Badge>
                 </dd>
               </div>
