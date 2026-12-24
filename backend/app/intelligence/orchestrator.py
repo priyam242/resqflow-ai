@@ -12,6 +12,18 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..config import get_settings
+from ..conversation.domain.events import (
+    ApprovedKnowledgeHit,
+    BrandPolicySnapshot,
+    BusinessClock,
+    CustomerEvent,
+    InterpretationResult,
+)
+from ..conversation.domain.proposals import canonical_payload_fingerprint
+from ..conversation.engine.context_manager import hydrate_context
+from ..conversation.engine.interpretation import build_rule_or_kb_interpretation
+from ..conversation.engine.processor import process_turn
 from ..models.conversation import Conversation, Message
 from ..models.patterns import BrandConfig
 from ..models.shipment import Shipment, ShipmentTimelineEvent, utc_now
@@ -191,8 +203,12 @@ class ConversationOrchestrator:
             awb=shipment.awb,
             tms_api_key_hash=shipment.tms_api_key_hash,
             language=lang,
+            preferred_language=lang,
+            last_meaningful_language=lang,
             state="awaiting_reply",
             assigned_mode="ai",
+            state_version=1,
+            proposal_version=0,
         )
         self.db.add(conversation)
         self.db.flush()
@@ -382,6 +398,11 @@ class ConversationOrchestrator:
             conversation.resolved_at = None
             conversation.pending_action = action
             conversation.pending_payload_json = payload
+            if isinstance(conversation.context_json, dict):
+                ctx_copy = dict(conversation.context_json)
+                ctx_copy["ownership"] = "human"
+                ctx_copy["resolved_outcome"] = None
+                conversation.context_json = ctx_copy
             reply = templates.tms_temporary_handoff(lang, uncertain_outcome=False)
             self._save_message(
                 conversation,
@@ -424,6 +445,11 @@ class ConversationOrchestrator:
             conversation.resolved_at = None
             conversation.pending_action = action
             conversation.pending_payload_json = payload
+            if isinstance(conversation.context_json, dict):
+                ctx_copy = dict(conversation.context_json)
+                ctx_copy["ownership"] = "human"
+                ctx_copy["resolved_outcome"] = None
+                conversation.context_json = ctx_copy
             reply = templates.tms_temporary_handoff(lang, uncertain_outcome=True)
             self._save_message(
                 conversation,
@@ -463,6 +489,15 @@ class ConversationOrchestrator:
         conversation.resolved_at = utc_now()
         conversation.pending_action = None
         conversation.pending_payload_json = None
+        if isinstance(conversation.context_json, dict):
+            ctx_copy = dict(conversation.context_json)
+            ctx_copy["last_successful_action"] = action
+            ctx_copy["resolved_outcome"] = action
+            ctx_copy["last_action_fingerprint"] = canonical_payload_fingerprint(action, payload)
+            ctx_copy["confirmation_status"] = "confirmed"
+            if isinstance(ctx_copy.get("current_proposal"), dict):
+                ctx_copy["current_proposal"]["status"] = "executed"
+            conversation.context_json = ctx_copy
 
         reply = templates.action_completed(action, detail, lang)
         self._save_message(
@@ -501,6 +536,8 @@ class ConversationOrchestrator:
         conversation: Conversation,
         shipment: Shipment,
         customer_text: str,
+        *,
+        event_id: str | None = None,
     ) -> list[str]:
         """Process one customer message end-to-end and return 0 or 1 agent replies."""
         # Serialize concurrent turns for the same conversation row on PostgreSQL and refresh stale ORM cache.
@@ -516,6 +553,418 @@ class ConversationOrchestrator:
                 conversation = locked_conv
                 self.db.refresh(conversation)
                 self.db.refresh(shipment)
+
+        if get_settings().CONVERSATION_ENGINE_VERSION.strip().lower() == "legacy":
+            return await self._handle_customer_message_legacy(conversation, shipment, customer_text)
+        return await self._handle_customer_message_v2(
+            conversation, shipment, customer_text, event_id=event_id
+        )
+
+    async def _handle_customer_message_v2(
+        self,
+        conversation: Conversation,
+        shipment: Shipment,
+        customer_text: str,
+        *,
+        event_id: str | None = None,
+    ) -> list[str]:
+        """Execute customer turn through the single shared pure V2 core engine."""
+        now_dt = self._current_ist_datetime() or datetime.combine(
+            self._today_ist_fn(), datetime.min.time(), tzinfo=IST_TZ
+        )
+        clock = BusinessClock(
+            now_ist=now_dt,
+            today_ist=self._today_ist_fn(),
+            strict_clock=not self._custom_today_only,
+        )
+        stage, ctx = hydrate_context(
+            conversation_id=conversation.id,
+            tenant_scope=conversation.tms_api_key_hash,
+            awb=shipment.awb,
+            language=conversation.language,
+            legacy_state=conversation.state,
+            assigned_mode=conversation.assigned_mode,
+            opted_out=bool(shipment.opted_out),
+            pending_action=conversation.pending_action,
+            pending_payload=conversation.pending_payload_json,
+            resolved_outcome=conversation.resolved_outcome,
+            persisted_context=conversation.context_json,
+            preferred_language_col=conversation.preferred_language,
+            last_meaningful_language_col=conversation.last_meaningful_language,
+            state_version_col=conversation.state_version,
+            proposal_version_col=conversation.proposal_version,
+            now_dt=now_dt,
+        )
+
+        # Already opted out: silent suppression, zero outbound message or TMS write.
+        if ctx.opted_out:
+            return []
+
+        brand_cfg = self._get_brand_config(shipment.brand)
+        brand_policy = BrandPolicySnapshot(
+            brand=shipment.brand,
+            allow_reattempt=templates.is_action_allowed(brand_cfg, "reattempt"),
+            allow_address_update=templates.is_action_allowed(brand_cfg, "address_update"),
+            allow_prepaid=templates.is_action_allowed(brand_cfg, "prepaid"),
+            allow_rto=templates.is_action_allowed(brand_cfg, "rto"),
+        )
+        event = CustomerEvent(
+            event_id=event_id,
+            text=customer_text,
+            shipment_city=shipment.city,
+            shipment_reason_code=shipment.reason_code or "CUSTOMER_NOT_REACHABLE",
+            shipment_brand=shipment.brand,
+            shipment_status=shipment.status or "open",
+            cod_amount=shipment.cod_amount,
+        )
+        last_agent_msg = next(
+            (m.text for m in reversed(list(conversation.messages or ())) if m.sender == "agent"),
+            "",
+        )
+
+        # Save incoming customer message first unless duplicate event.
+        if not (event_id and event_id in ctx.inbound_event_ids):
+            self._save_message(conversation, sender="customer", text=customer_text)
+
+        # Check Safety Guardrails FIRST (preempts human takeover for STOP).
+        # Then build Gate 1 -> Gate 2 -> Gate 3 InterpretationResult only when active AI turn needs it.
+        interp: InterpretationResult | None = None
+        turn_ai_cost = 0.0
+        guard_precheck = check_guardrails(customer_text, ctx.preferred_language)
+        if guard_precheck is None and ctx.ownership != "human":
+            # Gate 2 lookup prepared if Gate 1 returns None.
+            interp = build_rule_or_kb_interpretation(
+                customer_text,
+                stage=stage,
+                ctx=ctx,
+                clock=clock,
+                shipment_city=shipment.city,
+                last_agent_text=last_agent_msg,
+            )
+            if interp is None:
+                cur_lang = ctx.preferred_language
+                approved_hit = lookup_approved_pattern(
+                    self.db,
+                    customer_text,
+                    language=cur_lang,
+                    state=conversation.state,
+                    reason_code=shipment.reason_code,
+                    customer_name=shipment.customer_name,
+                    address_line1=shipment.address_line1,
+                )
+                if approved_hit is not None:
+                    approved_pat, spec = approved_hit
+                    interp = build_rule_or_kb_interpretation(
+                        customer_text,
+                        stage=stage,
+                        ctx=ctx,
+                        clock=clock,
+                        shipment_city=shipment.city,
+                        last_agent_text=last_agent_msg,
+                        approved_hit=ApprovedKnowledgeHit(
+                            pattern_id=approved_pat.id,
+                            intent=approved_pat.intent,
+                            day_offset=spec.day_offset,
+                            slot=spec.slot,
+                            rto_reason=spec.rto_reason,
+                        ),
+                    )
+            if interp is None:
+                cur_lang = detect_language(customer_text, fallback=ctx.preferred_language)
+                allowlisted, block_reason = build_allowlisted_llm_representation(
+                    customer_text,
+                    language=cur_lang,
+                    reason_code=shipment.reason_code,
+                    state=conversation.state,
+                    customer_name=shipment.customer_name,
+                    address_line1=shipment.address_line1,
+                )
+                if allowlisted is None:
+                    event_name = (
+                        "insufficient_safe_cues_for_llm"
+                        if block_reason == "no_allowlisted_cues"
+                        else "privacy_filter_blocked_llm"
+                    )
+                    self._add_timeline(
+                        shipment,
+                        event_type=event_name,
+                        actor="safety_guardrail",
+                        summary=f"Skipped external AI call ({block_reason}).",
+                        metadata={"reason": block_reason},
+                    )
+                    interp = InterpretationResult(
+                        intent="clarify_privacy_safe",
+                        confidence="low",
+                        requires_clarification=True,
+                        source="fallback",
+                        reason_codes=[str(block_reason)],
+                    )
+                else:
+                    llm_res = await call_gemini_fallback(
+                        customer_text,
+                        language=cur_lang,
+                        reason_code=shipment.reason_code,
+                        state=conversation.state,
+                        known_name=shipment.customer_name,
+                        known_address=shipment.address_line1,
+                        allowlisted_override=allowlisted,
+                        api_key_override=self._llm_api_key,
+                        transport=self._llm_transport,
+                        db=self.db,
+                    )
+                    if llm_res is not None:
+                        turn_ai_cost = llm_res.cost_inr
+                        conversation.llm_calls_count += 1
+                        conversation.estimated_cost_inr = round(
+                            conversation.estimated_cost_inr + llm_res.cost_inr, 6
+                        )
+                        extracted = llm_res.extracted
+                        unsafe_polarity = allowlisted.has_negation or allowlisted.has_uncertainty
+                        if (
+                            extracted.intent != "clarify"
+                            and extracted.confidence >= MIN_LLM_CONFIDENCE
+                            and not (unsafe_polarity and extracted.intent != "rto")
+                        ):
+                            g_payload: dict[str, Any] = {}
+                            cand_slots: dict[str, Any] = {}
+                            val_err: str | None = None
+                            suggested: str | None = None
+                            if extracted.intent == "reattempt":
+                                offset = extracted.day_offset if extracted.day_offset is not None else 1
+                                g_payload, val_err, suggested = self._resolve_relative_reattempt(
+                                    offset, extracted.slot, clock.today_ist
+                                )
+                                g_payload["date_explicitly_provided"] = True
+                                if extracted.day_offset is not None and extracted.slot is not None:
+                                    cand_slots = {"day_offset": extracted.day_offset, "slot": extracted.slot}
+                            elif extracted.intent == "rto":
+                                rval = extracted.rto_reason or "customer_requested_return"
+                                g_payload = {"reason": rval}
+                                cand_slots = {"rto_reason": rval}
+                            elif extracted.intent == "prepaid":
+                                g_payload = {"mode": "prepaid"}
+                                cand_slots = {"mode": "prepaid"}
+
+                            if cand_slots:
+                                record_pattern_candidate(
+                                    self.db,
+                                    language=cur_lang,
+                                    proposed_intent=extracted.intent,
+                                    slots=cand_slots,
+                                    allowlisted_payload=llm_res.allowlisted_payload,
+                                )
+                            interp = InterpretationResult(
+                                intent=extracted.intent,
+                                entities=g_payload,
+                                confidence="medium",
+                                requires_clarification=False,
+                                source="gemini",
+                                reason_codes=["gemini_structured_fallback"],
+                                validation_error=val_err,
+                                suggested_date=suggested,
+                                llm_cost_inr=llm_res.cost_inr,
+                            )
+                        else:
+                            interp = InterpretationResult(
+                                intent="clarify",
+                                confidence="low",
+                                requires_clarification=True,
+                                source="gemini",
+                                reason_codes=["gemini_low_conf_or_unsafe_polarity"],
+                                llm_cost_inr=llm_res.cost_inr,
+                            )
+
+        pin_results: dict[str, Any] = {}
+        decision = process_turn(
+            stage=stage,
+            context=ctx,
+            event=event,
+            brand_policy=brand_policy,
+            clock=clock,
+            interpretation=interp,
+            pincode_serviceability=pin_results,
+            last_agent_text=last_agent_msg,
+        )
+        if decision.pincode_check_needed:
+            check_pin = decision.pincode_check_needed
+            try:
+                pin_resp = await self.tms_client.check_pincode(check_pin)
+                pin_results[check_pin] = {
+                    "serviceable": bool(pin_resp.serviceable),
+                    "city": pin_resp.city,
+                }
+            except PincodeNotServiceableError:
+                pin_results[check_pin] = {"serviceable": False}
+            except TmsClientError as exc:
+                pin_results[check_pin] = {"error": type(exc).__name__}
+            decision = process_turn(
+                stage=stage,
+                context=ctx,
+                event=event,
+                brand_policy=brand_policy,
+                clock=clock,
+                interpretation=interp,
+                pincode_serviceability=pin_results,
+                last_agent_text=last_agent_msg,
+            )
+
+        # Synchronize persisted ORM state from core ConversationDecision.
+        upd = decision.updated_context
+        conversation.language = upd.last_meaningful_language
+        conversation.preferred_language = upd.preferred_language
+        conversation.last_meaningful_language = upd.last_meaningful_language
+        conversation.assigned_mode = upd.ownership
+        conversation.state = decision.legacy_state
+        conversation.state_version = upd.state_version
+        conversation.proposal_version = upd.proposal_version
+        conversation.context_json = upd.model_dump(mode="json")
+        if upd.current_proposal is not None and upd.current_proposal.status == "pending":
+            conversation.pending_action = upd.current_proposal.action_type
+            conversation.pending_payload_json = dict(upd.current_proposal.normalized_payload)
+        elif decision.execution_command is not None and decision.execution_command.action_type != "opt_out":
+            conversation.pending_action = decision.execution_command.action_type
+            conversation.pending_payload_json = dict(decision.execution_command.payload)
+        elif decision.legacy_state == "awaiting_slot" and upd.requested_date:
+            conversation.pending_action = "reattempt"
+            conversation.pending_payload_json = {"date": upd.requested_date}
+        elif decision.legacy_state == "awaiting_date" and upd.requested_slot:
+            conversation.pending_action = "reattempt"
+            conversation.pending_payload_json = {"slot": upd.requested_slot}
+        elif decision.detected_intent == "pincode_check_tms_error" or decision.legacy_state == "awaiting_pincode":
+            conversation.pending_action = "address_update"
+            conversation.pending_payload_json = dict(upd.address_draft)
+        elif decision.execution_command is None and decision.legacy_state not in {
+            "human_active",
+            "escalated_abuse",
+        }:
+            conversation.pending_action = None
+            conversation.pending_payload_json = None
+
+        if upd.opted_out:
+            shipment.opted_out = True
+            shipment.status = "opted_out_sync_pending"
+            conversation.resolved_outcome = "opt_out"
+            conversation.resolved_at = utc_now()
+            conversation.pending_action = None
+            conversation.pending_payload_json = None
+        elif decision.detected_intent == "close_politely":
+            conversation.resolved_outcome = "close_politely"
+            conversation.resolved_at = utc_now()
+            self._add_timeline(
+                shipment,
+                event_type="abuse_escalated",
+                actor="safety_guardrail",
+                summary="Polite closure triggered on hostile message with zero TMS writes.",
+            )
+        elif decision.detected_intent == "human_mode_logged":
+            self._add_timeline(
+                shipment,
+                event_type="customer_message_for_ops",
+                actor="customer",
+                summary="Customer sent message while conversation is under human takeover.",
+            )
+            self.db.commit()
+            return []
+        elif decision.is_duplicate_event:
+            return []
+
+        if decision.execution_command is not None:
+            cmd = decision.execution_command
+            if cmd.action_type == "opt_out":
+                self._add_timeline(
+                    shipment,
+                    event_type="opt_out_local_persisted",
+                    actor="safety_guardrail",
+                    summary="Local STOP opt-out persisted; messaging and reminders suppressed.",
+                )
+                assert decision.response_text is not None
+                self._save_message(
+                    conversation,
+                    sender="agent",
+                    text=decision.response_text,
+                    intent_detected="opt_out",
+                    resolution_source="rule",
+                    decision_trace=decision.audit_metadata or None,
+                )
+                self.db.commit()
+                try:
+                    await self.tms_client.record_opt_out(shipment.awb)
+                    shipment.status = "opted_out"
+                    self._add_timeline(
+                        shipment,
+                        event_type="opt_out_recorded",
+                        actor="safety_guardrail",
+                        summary="Customer STOP opt-out synced to TMS.",
+                        metadata={"tms_synced": True},
+                    )
+                except TmsClientError as exc:
+                    shipment.opted_out = True
+                    shipment.status = "opted_out_sync_pending"
+                    self._add_timeline(
+                        shipment,
+                        event_type="opt_out_tms_sync_pending",
+                        actor="safety_guardrail",
+                        summary="Local opt-out active; TMS sync failed and requires retry/review.",
+                        metadata={"tms_synced": False, "error_type": type(exc).__name__},
+                    )
+                self.db.commit()
+                return [decision.response_text]
+            else:
+                reply = await self._execute_confirmed_action(
+                    conversation, shipment, upd.preferred_language
+                )
+                return [reply]
+
+        # Non-execution response persistence.
+        if decision.detected_intent == "human_request":
+            self._add_timeline(
+                shipment,
+                event_type="human_requested",
+                actor="customer",
+                summary="Customer requested human operator support.",
+            )
+        elif decision.detected_intent == "duplicate_confirmation_ignored":
+            self._add_timeline(
+                shipment,
+                event_type="duplicate_confirmation_ignored",
+                actor="safety_guardrail",
+                summary=f"Duplicate confirmation safely ignored for already resolved {conversation.resolved_outcome}.",
+            )
+        elif decision.detected_intent == "pincode_check_tms_error":
+            self._add_timeline(
+                shipment,
+                event_type="pincode_check_tms_error",
+                actor="tms_client",
+                summary="Pincode serviceability check failed due to TMS error; escalated to human ops.",
+            )
+
+        trace_payload = dict(decision.audit_metadata) if decision.audit_metadata else None
+        if trace_payload is not None and turn_ai_cost:
+            trace_payload["estimated_cost_inr"] = turn_ai_cost
+        if decision.response_text is not None:
+            src_label = (
+                "rule"
+                if decision.decision_source in {"guardrail", "template"} and decision.detected_intent in {"opt_out", "close_politely", "duplicate_confirmation_ignored", "confirmation_in_progress", "human_request"}
+                else decision.decision_source
+            )
+            self._save_message(
+                conversation,
+                sender="agent",
+                text=decision.response_text,
+                intent_detected=decision.response_intent or decision.detected_intent,
+                resolution_source=src_label,
+                decision_trace=trace_payload,
+            )
+        self.db.commit()
+        return [decision.response_text] if decision.response_text is not None else []
+
+    async def _handle_customer_message_legacy(
+        self,
+        conversation: Conversation,
+        shipment: Shipment,
+        customer_text: str,
+    ) -> list[str]:
+        """Recoverable legacy orchestrator preserved behind CONVERSATION_ENGINE_VERSION=legacy."""
 
         if shipment.opted_out or conversation.resolved_outcome == "opt_out":
             return []

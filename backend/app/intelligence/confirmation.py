@@ -186,7 +186,7 @@ _STRONG_NEGATION_RE = re.compile(
 
 _UNCERTAINTY_OR_WAIT_RE = re.compile(
     r"(?:"
-    r"\b(?:wait|maybe|not\s+sure|unsure|confused|let\s+me\s+think|maybe\s+later|later|shayad|ruko|pakka\s+nahi(?:\s+hai)?|soch\s+ke)\b|"
+    r"\b(?:wait|maybe|not\s+sure|unsure|confused|let\s+me\s+think|maybe\s+later|later|if\s+possible|shayad|ruko|pakka\s+nahi(?:\s+hai)?|soch\s+ke|agar\s+ho\s+sake)\b|"
     r"रुको|शायद|पक्का\s*नहीं|अभी\s*पक्का\s*नहीं|सोच\s*(?:के|कर)|"
     r"காத்திருங்கள்|கொஞ்சம்\s*காத்திருங்கள்|நிச்சயமில்லை"
     r")",
@@ -441,6 +441,20 @@ def classify_confirmation_reply(
                         reason="rejected_day_needs_new_schedule",
                     )
 
+            if (
+                has_contrast
+                and extracted_date is not None
+                and extracted_slot is None
+                and str((pending_payload or {}).get("date") or "") == extracted_date.isoformat()
+            ):
+                return ConfirmationDecision(
+                    category="CORRECTION",
+                    normalized_text=norm,
+                    has_question_mark=has_q,
+                    needs_new_schedule=True,
+                    reason="contrastive_same_date_incomplete",
+                )
+
             return ConfirmationDecision(
                 category="CORRECTION",
                 normalized_text=norm,
@@ -451,6 +465,20 @@ def classify_confirmation_reply(
             )
 
         if has_contrast:
+            if (
+                has_contrast
+                and extracted_date is not None
+                and extracted_slot is None
+                and str((pending_payload or {}).get("date") or "") == extracted_date.isoformat()
+            ):
+                return ConfirmationDecision(
+                    category="CORRECTION",
+                    normalized_text=norm,
+                    has_question_mark=has_q,
+                    needs_new_schedule=True,
+                    reason="contrastive_same_date_incomplete",
+                )
+
             return ConfirmationDecision(
                 category="CORRECTION",
                 normalized_text=norm,

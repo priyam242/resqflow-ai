@@ -161,6 +161,8 @@ _LANGUAGE_NEUTRAL_TOKENS = {
     "morning",
     "afternoon",
     "evening",
+    "today",
+    "tomorrow",
     "noon",
     "midday",
     "midnight",

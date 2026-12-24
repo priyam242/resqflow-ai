@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api.chat_routes import router as chat_router
+from .api.demo_routes import router as demo_router
 from .api.eval_routes import router as eval_router
 from .api.health import router as health_router
 from .api.maintenance_routes import router as maintenance_router
@@ -71,6 +72,7 @@ def create_app() -> FastAPI:
         )
 
     app.include_router(health_router, prefix="/api")
+    app.include_router(demo_router, prefix="/api")
     app.include_router(webhooks_router, prefix="/api")
     app.include_router(eval_router, prefix="/api")
     app.include_router(maintenance_router, prefix="/api")

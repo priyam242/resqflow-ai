@@ -562,8 +562,15 @@ def takeover_conversation(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shipment not found.")
 
     conv.assigned_mode = "human"
-    if conv.state != "resolved":
+    if ship.opted_out or conv.resolved_outcome == "opt_out":
+        conv.state = "resolved"
+    elif conv.state != "resolved":
         conv.state = "human_active"
+    if isinstance(conv.context_json, dict):
+        ctx_copy = dict(conv.context_json)
+        ctx_copy["ownership"] = "human"
+        conv.context_json = ctx_copy
+    conv.state_version = (conv.state_version or 1) + 1
     db.add(
         ShipmentTimelineEvent(
             shipment_id=ship.id,
@@ -582,7 +589,7 @@ def release_conversation(
     conversation_id: str,
     db: Session = Depends(get_db_session),
 ) -> dict[str, str]:
-    """Return conversation control from human operator back to AI."""
+    """Return conversation control from human operator back to AI without losing opt-out or pending state."""
     conv = db.get(Conversation, conversation_id)
     if conv is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
@@ -590,9 +597,29 @@ def release_conversation(
     if ship is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shipment not found.")
 
-    conv.assigned_mode = "ai"
-    if conv.state == "human_active":
-        conv.state = "awaiting_reply"
+    if ship.opted_out or conv.resolved_outcome == "opt_out":
+        conv.assigned_mode = "ai"
+        conv.state = "resolved"
+    else:
+        conv.assigned_mode = "ai"
+        if conv.state == "human_active":
+            if conv.pending_action and isinstance(conv.pending_payload_json, dict) and (
+                conv.pending_action in {"prepaid", "rto"}
+                or (conv.pending_action == "reattempt" and conv.pending_payload_json.get("date") and conv.pending_payload_json.get("slot"))
+                or (conv.pending_action == "address_update" and conv.pending_payload_json.get("pincode"))
+            ):
+                conv.state = "awaiting_confirmation"
+            elif conv.pending_action == "reattempt" and isinstance(conv.pending_payload_json, dict) and conv.pending_payload_json.get("date"):
+                conv.state = "awaiting_slot"
+            elif conv.pending_action == "address_update":
+                conv.state = "awaiting_pincode"
+            else:
+                conv.state = "awaiting_reply"
+    if isinstance(conv.context_json, dict):
+        ctx_copy = dict(conv.context_json)
+        ctx_copy["ownership"] = "ai"
+        conv.context_json = ctx_copy
+    conv.state_version = (conv.state_version or 1) + 1
     db.add(
         ShipmentTimelineEvent(
             shipment_id=ship.id,

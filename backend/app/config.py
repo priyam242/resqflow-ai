@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = Field(default="", repr=False)
     GEMINI_MODEL: str = ""
     EVAL_ENABLED: bool = False
+    CONVERSATION_ENGINE_VERSION: str = "v2"
     ALLOWED_ORIGINS: str = "http://localhost:5173"
     REMINDER_DELAY_MINUTES: int = 60
     OPS_USERNAME: str = ""

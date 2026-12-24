@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import random
@@ -19,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..models.shipment import Shipment, ShipmentTimelineEvent
+from ..models.shipment import Shipment, ShipmentTimelineEvent, utc_now
 from ..models.idempotency import TmsIdempotencyRecord
 from ..safety.pii import get_safe_logger, redact_dict
 from ..services.telemetry import record_integration_event
@@ -523,13 +524,15 @@ class TmsClient:
         endpoint: str,
         payload: dict[str, Any],
         reconcile_fn: Callable[[dict[str, Any], dict[str, Any]], bool],
+        proposal_version: int = 0,
     ) -> dict[str, Any]:
-        """Execute a POST write-back with persisted Idempotency-Key & lost-response recovery."""
+        """Execute a POST write-back with persisted Idempotency-Key, lease recovery & reconciliation."""
         if self.db is None:
             raise ValueError("Database session is required for idempotent TMS writes.")
 
         logical_key = f"{self.key_hash}:{awb}:{action_type}:{_payload_fingerprint(payload)}"
         write_lock = await self._get_logical_lock(logical_key)
+        lease_owner = f"worker-{uuid.uuid4().hex[:8]}"
 
         async with write_lock:
             record = self._select_idempotency_record(logical_key)
@@ -537,6 +540,7 @@ class TmsClient:
             if record is not None and record.status in {"succeeded", "reconciled"}:
                 return record.response_json or {"status": record.status, "awb": awb}
 
+            now_utc = utc_now()
             if record is None:
                 candidate = TmsIdempotencyRecord(
                     logical_action_key=logical_key,
@@ -546,6 +550,10 @@ class TmsClient:
                     endpoint=endpoint,
                     request_payload_json=redact_dict(payload),
                     status="pending",
+                    execution_state="CLAIMED",
+                    lease_owner=lease_owner,
+                    lease_expires_at=now_utc + timedelta(seconds=45),
+                    proposal_version=proposal_version,
                     attempt_count=0,
                 )
                 try:
@@ -557,15 +565,30 @@ class TmsClient:
                     record = self._select_idempotency_record(logical_key)
                     if record is None:
                         raise
+            else:
+                lease_exp = record.lease_expires_at
+                if lease_exp is not None and lease_exp.tzinfo is None:
+                    lease_exp = lease_exp.replace(tzinfo=timezone.utc)
+                if record.execution_state in {"CLAIMED", "EXECUTING"} and lease_exp is not None and lease_exp > now_utc and record.attempt_count == 0:
+                    raise TmsTransientError(f"TMS write {action_type} lease held by another worker.")
+                record.execution_state = "CLAIMED"
+                record.lease_owner = lease_owner
+                record.lease_expires_at = now_utc + timedelta(seconds=45)
 
             if record.status in {"succeeded", "reconciled"}:
+                record.execution_state = "SUCCEEDED"
                 return record.response_json or {"status": record.status, "awb": awb}
 
-            # If a prior attempt left status="pending", reconcile with TMS before re-POSTing.
+            # If a prior attempt crashed or timed out (status="pending", attempt_count > 0),
+            # reconcile with TMS BEFORE re-POSTing.
             if record.attempt_count > 0:
+                record.execution_state = "RECONCILING"
+                self.db.commit()
                 reconciled = await self._try_reconcile_shipment(awb, payload, reconcile_fn)
                 if reconciled is not None:
                     record.status = "reconciled"
+                    record.execution_state = "SUCCEEDED"
+                    record.lease_expires_at = None
                     record.response_json = {
                         "reconciled": True,
                         "awb": awb,
@@ -588,6 +611,8 @@ class TmsClient:
 
             for attempt in range(self.max_attempts):
                 record.attempt_count += 1
+                record.execution_state = "EXECUTING"
+                record.lease_expires_at = utc_now() + timedelta(seconds=45)
                 self.db.commit()
 
                 try:
@@ -601,9 +626,13 @@ class TmsClient:
                         awb,
                         action_type,
                     )
+                    record.execution_state = "RECONCILING"
+                    self.db.commit()
                     reconciled = await self._try_reconcile_shipment(awb, payload, reconcile_fn)
                     if reconciled is not None:
                         record.status = "reconciled"
+                        record.execution_state = "SUCCEEDED"
+                        record.lease_expires_at = None
                         record.response_json = {"reconciled": True, "awb": awb, "shipment": redact_dict(reconciled)}
                         record_integration_event(
                             self.db,
@@ -624,6 +653,8 @@ class TmsClient:
                         return record.response_json
 
                     if attempt + 1 >= self.max_attempts:
+                        record.execution_state = "UNKNOWN_OUTCOME"
+                        record.lease_expires_at = None
                         record_integration_event(
                             self.db,
                             subsystem="tms_write",
@@ -641,6 +672,8 @@ class TmsClient:
                         raise TmsTransientError(
                             f"TMS write {action_type} failed after {self.max_attempts} attempts."
                         ) from exc
+                    record.execution_state = "RETRYABLE_FAILURE"
+                    self.db.commit()
                     write_retries += 1
                     await self._sleep(self.base_backoff_seconds * (2**attempt))
                     continue
@@ -648,6 +681,8 @@ class TmsClient:
                 if response.status_code == 429:
                     wait_seconds = _parse_retry_after(response.headers.get("Retry-After"))
                     if attempt + 1 >= self.max_attempts:
+                        record.execution_state = "RETRYABLE_FAILURE"
+                        record.lease_expires_at = None
                         record_integration_event(
                             self.db,
                             subsystem="tms_write",
@@ -660,14 +695,20 @@ class TmsClient:
                             commit=True,
                         )
                         raise TmsTransientError("TMS write rate limited (429) after retries.")
+                    record.execution_state = "RETRYABLE_FAILURE"
+                    self.db.commit()
                     write_retries += 1
                     await self._sleep(wait_seconds)
                     continue
 
                 if response.status_code in _TRANSIENT_STATUS_CODES:
+                    record.execution_state = "RECONCILING"
+                    self.db.commit()
                     reconciled = await self._try_reconcile_shipment(awb, payload, reconcile_fn)
                     if reconciled is not None:
                         record.status = "reconciled"
+                        record.execution_state = "SUCCEEDED"
+                        record.lease_expires_at = None
                         record.http_status = response.status_code
                         record.response_json = {"reconciled": True, "awb": awb, "shipment": redact_dict(reconciled)}
                         record_integration_event(
@@ -689,6 +730,8 @@ class TmsClient:
                         return record.response_json
 
                     if attempt + 1 >= self.max_attempts:
+                        record.execution_state = "UNKNOWN_OUTCOME"
+                        record.lease_expires_at = None
                         record_integration_event(
                             self.db,
                             subsystem="tms_write",
@@ -702,12 +745,16 @@ class TmsClient:
                         raise TmsTransientError(
                             f"TMS write {action_type} returned HTTP {response.status_code} after retries."
                         )
+                    record.execution_state = "RETRYABLE_FAILURE"
+                    self.db.commit()
                     write_retries += 1
                     await self._sleep(self.base_backoff_seconds * (2**attempt))
                     continue
 
                 if 400 <= response.status_code < 500:
                     record.status = "failed_permanent"
+                    record.execution_state = "PERMANENT_FAILURE"
+                    record.lease_expires_at = None
                     record.http_status = response.status_code
                     record_integration_event(
                         self.db,
@@ -723,6 +770,8 @@ class TmsClient:
 
                 parsed_body = response.json() if response.content else {"status": "ok"}
                 record.status = "succeeded"
+                record.execution_state = "SUCCEEDED"
+                record.lease_expires_at = None
                 record.http_status = response.status_code
                 record.response_json = redact_dict(parsed_body)
                 record_integration_event(

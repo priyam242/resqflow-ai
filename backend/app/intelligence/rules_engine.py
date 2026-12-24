@@ -24,8 +24,8 @@ _DELIVERY_NEGATION_RE = re.compile(
     r"(?:"
     r"\b(?:do\s+not|don't|dont|never|cannot|can't|cant|won't|wont)\b(?:\s+\w+){0,3}\s+\b(?:send|deliver|delivery|attempt|reattempt|come|today|tomorrow|morning|afternoon|evening|\d{4}-\d{2}-\d{2})\b|"
     r"\b(?:not\s+on|no\s+delivery)\b|"
-    r"\b(?:(?:not\s+at\s+home|not\s+available|available\s+nahi)\s+(?:today|tomorrow|kal|aaj|rahunga|rahungi|hoon|on\s+\w+)|(?:ghar\s+pe\s+nahi|ghar\s+par\s+nahi)\s+(?:rahunga|rahungi|rahoonga|hoon|milunga)|nahi\s+rahunga|nahi\s+rahungi|nahi\s+milunga|nahi\s+aa\s+paunga)\b|"
-    r"\b(?:today|tomorrow|aaj|kal|parso|morning|afternoon|evening|subah|dopahar|shaam|sham)\b[^,।;.]{0,24}\b(?:mat|na\s+(?:bhej|aana|deliver)|nahi\s+(?:bhej|aana|deliver|karna|rahunga|rahungi|milunga|hoon)|not)\b|"
+    r"\b(?:(?:not\s+at\s+home|not\s+available|available\s+nahi)\s+(?:today|tomorrow|kal|aaj|rah\w+|hoon|hu|hun|on\s+\w+)|(?:ghar\s+(?:pe|par)\s+nahi)\s+(?:rah\w+|hoon|hu|hun|mil\w+)|nahi\s+(?:rah\w+|mil\w+|aa\s+paunga))\b|"
+    r"\b(?:today|tomorrow|aaj|kal|parso|morning|afternoon|evening|subah|dopahar|shaam|sham)\b[^,।;.]{0,24}\b(?:mat|na\s+(?:bhej|aana|deliver)|nahi\s+(?:bhej|aana|deliver|karna|rah\w+|mil\w+|hoon|hu|hun)|not)\b|"
     r"\b(?:today|tomorrow|aaj|kal|parso|morning|afternoon|evening|subah|dopahar|shaam|sham)\b(?:\s+(?:ko|mein|me))?\s+\b(?:mat|nahi|nahin|not)\b(?=\s*$|[,.!।?])|"
     r"\b(?:mat|nahi|nahin|na)\s+(?:bhej\w*|deliver\w*|aana|aao|karna|kardo|rakhna|bhejiye)\b|"
     r"\b(?:bhej\w*|deliver\w*|delivery|aana)\s+(?:mat|nahi|nahin)\b|"
@@ -426,6 +426,14 @@ def _extract_single_time_match(
             inferred_baje: SlotType = "afternoon" if 13 <= hr_raw < 16 else "evening"
             return TimeExtraction(
                 slot=inferred_baje,
+                explicit_hour_24=hr_raw,
+                explicit_minute=mins_int,
+                exact_time_label=label,
+                is_ambiguous_hour=False,
+            )
+        if 10 <= hr_raw <= 11:
+            return TimeExtraction(
+                slot="morning",
                 explicit_hour_24=hr_raw,
                 explicit_minute=mins_int,
                 exact_time_label=label,
@@ -834,7 +842,15 @@ def run_rules_engine(
         and (not (has_contrastive_day and not has_explicit_rto))
         and any(phrase in lower or phrase in text for phrase in _RTO_PHRASES)
     )
-    has_prepaid = any(phrase in lower or phrase in text for phrase in _PREPAID_PHRASES)
+    has_negated_prepaid = bool(
+        re.search(
+            r"\b(?:prepaid|online\s*pay\w*|payment|upi)\b.{0,12}\b(?:nahi|nahin|mat|not)\b|\b(?:no|not|nahi|nahin|mat)\s+(?:prepaid|online\s+pay\w*|payment|upi)\b",
+            lower,
+        )
+    )
+    has_prepaid = (not has_negated_prepaid) and any(
+        phrase in lower or phrase in text for phrase in _PREPAID_PHRASES
+    )
     has_addr_marker = any(marker in lower or marker in text for marker in _ADDRESS_MARKERS) or (
         bool(re.search(r"\bpata\b", lower)) and not _PATA_UNKNOWN_RE.search(lower)
     )

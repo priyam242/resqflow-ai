@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from functools import lru_cache
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -92,12 +92,47 @@ def get_session_factory(engine: Engine | None = None) -> sessionmaker[Session]:
     return sessionmaker(bind=target_engine, autoflush=False, autocommit=False)
 
 
+def _ensure_additive_phase8_columns(target_engine: Engine) -> None:
+    """Safely apply backward-compatible Phase 8 columns on pre-existing databases."""
+    inspector = inspect(target_engine)
+    dialect = target_engine.dialect.name
+    json_type = "JSONB" if dialect == "postgresql" else "JSON"
+    ts_type = "TIMESTAMPTZ" if dialect == "postgresql" else "DATETIME"
+    additions: dict[str, list[tuple[str, str]]] = {
+        "conversations": [
+            ("preferred_language", "VARCHAR(16)"),
+            ("last_meaningful_language", "VARCHAR(16)"),
+            ("context_json", json_type),
+            ("state_version", "INTEGER NOT NULL DEFAULT 1"),
+            ("proposal_version", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+        "tms_idempotency_records": [
+            ("execution_state", "VARCHAR(32) NOT NULL DEFAULT 'PENDING'"),
+            ("lease_owner", "VARCHAR(64)"),
+            ("lease_expires_at", ts_type),
+            ("proposal_version", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    }
+    with target_engine.begin() as conn:
+        for table_name, cols in additions.items():
+            if not inspector.has_table(table_name):
+                continue
+            existing = {c["name"] for c in inspector.get_columns(table_name)}
+            for col_name, col_sql in cols:
+                if col_name not in existing:
+                    if dialect == "postgresql":
+                        conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS {col_name} {col_sql}"))
+                    else:
+                        conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_sql}"))
+
+
 def init_db(engine: Engine | None = None) -> None:
-    """Create all ORM tables if they do not exist."""
+    """Create all ORM tables if they do not exist and ensure additive Phase 8 columns."""
     from . import models  # noqa: F401  Ensure all ORM models are registered on Base.
 
     target_engine = engine or get_engine()
     Base.metadata.create_all(bind=target_engine)
+    _ensure_additive_phase8_columns(target_engine)
 
 
 def get_db_session() -> Generator[Session, None, None]:
