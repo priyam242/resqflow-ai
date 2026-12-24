@@ -121,6 +121,9 @@ _HINGLISH_MARKERS = {
     "saman",
     "dikhao",
     "samajh",
+    "raat",
+    "aadhi",
+    "adhi",
 }
 
 # Short confirmations / day / time / neutral tokens that should preserve established language.
@@ -158,6 +161,9 @@ _LANGUAGE_NEUTRAL_TOKENS = {
     "morning",
     "afternoon",
     "evening",
+    "noon",
+    "midday",
+    "midnight",
     "mon",
     "tue",
     "tues",

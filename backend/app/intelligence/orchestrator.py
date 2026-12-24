@@ -873,6 +873,34 @@ class ConversationOrchestrator:
             )
             return [reply]
 
+        if match.intent == "unsupported_time":
+            target_d = match.payload.get("date")
+            exact_time = match.payload.get("exact_time")
+            date_explicit = bool(match.payload.get("date_explicitly_provided"))
+            if target_d and date_explicit:
+                conversation.pending_action = "reattempt"
+                conversation.pending_payload_json = {"date": str(target_d)}
+                conversation.state = "awaiting_slot"
+                date_for_msg: str | None = str(target_d)
+            else:
+                conversation.pending_action = None
+                conversation.pending_payload_json = None
+                conversation.state = "awaiting_reply"
+                date_for_msg = None
+            reply = self._respond_with_clarify_ladder(
+                conversation,
+                shipment,
+                lang,
+                primary_reply=templates.unsupported_delivery_time(
+                    str(exact_time) if exact_time else None,
+                    date_for_msg,
+                    lang,
+                ),
+                intent_detected="unsupported_time",
+                resolution_source=resolution_source,
+            )
+            return [reply]
+
         if (
             match.intent == "confirm_pending"
             and conversation.state == "awaiting_confirmation"
@@ -992,14 +1020,15 @@ class ConversationOrchestrator:
             if not chosen_date:
                 return [self._clarify_and_clear_pending(conversation, lang)]
 
-            # Check if requested time on today's IST date has already elapsed.
+            # Check if requested time on today's IST date has already elapsed (minute-level precision).
             now_ist_dt = self._current_ist_datetime()
+            explicit_minute = int(match.payload.get("explicit_minute") or 0)
             if (
                 not match.validation_error
                 and chosen_date == today_ist.isoformat()
                 and explicit_hour_24 is not None
                 and now_ist_dt is not None
-                and (now_ist_dt.hour, now_ist_dt.minute) >= (int(explicit_hour_24), 0)
+                and (now_ist_dt.hour, now_ist_dt.minute) >= (int(explicit_hour_24), explicit_minute)
             ):
                 conversation.pending_action = "reattempt"
                 conversation.pending_payload_json = {"date": chosen_date}
@@ -1012,6 +1041,7 @@ class ConversationOrchestrator:
                         chosen_date,
                         str(chosen_slot or (f"{exact_time}" if exact_time else "selected")),
                         lang,
+                        exact_time=str(exact_time) if exact_time else None,
                     ),
                     intent_detected="elapsed_slot_today",
                     resolution_source=resolution_source,

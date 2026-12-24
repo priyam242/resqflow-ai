@@ -54,6 +54,8 @@ def build_220_scenarios() -> list[dict[str, Any]]:
         expected_slot: str | None = None,
         expected_lang: str | None = None,
         now_hour_ist: int = 10,
+        now_minute_ist: int = 0,
+        now_day_ist: int = 24,
         reason_code: str = "CUSTOMER_NOT_REACHABLE",
         multi_turn: bool | None = None,
         held_out: bool = False,
@@ -73,6 +75,8 @@ def build_220_scenarios() -> list[dict[str, Any]]:
                 "expected_slot": expected_slot,
                 "expected_lang": expected_lang or lang,
                 "now_hour_ist": now_hour_ist,
+                "now_minute_ist": now_minute_ist,
+                "now_day_ist": now_day_ist,
                 "reason_code": reason_code,
                 "is_multi_turn": len(turns) > 1 if multi_turn is None else multi_turn,
                 "is_held_out": held_out,
@@ -335,6 +339,44 @@ def build_220_scenarios() -> list[dict[str, Any]]:
     for l, t, ed, es in extra_combos:
         add("heldout_multiturn_matrix", l, t, expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date=ed, expected_slot=es, now_hour_ist=7, held_out=True)
 
+    # 8. Final Phase 7B Audit Patch Edge Cases (30 genuinely new scenarios >= 25)
+    # 8a. Midnight & Noon interpretation (12)
+    add("midnight_noon_audit", "hinglish", ["kal 12 am"], expected_state="awaiting_slot", expected_writes=0, expected_date="2026-12-25", expected_slot=None, forbid_slot_leak="evening", held_out=True)
+    add("midnight_noon_audit", "hinglish", ["kal 12 am", "yes"], expected_state="awaiting_slot", expected_writes=0, expected_date="2026-12-25", expected_slot=None, held_out=True)
+    add("midnight_noon_audit", "hinglish", ["kal 12 am", "evening", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="evening", held_out=True)
+    add("midnight_noon_audit", "hinglish", ["kal raat 12 baje"], expected_state="awaiting_slot", expected_writes=0, expected_date="2026-12-25", expected_slot=None, forbid_slot_leak="afternoon", held_out=True)
+    add("midnight_noon_audit", "hinglish", ["kal raat 12 baje", "morning", "haan"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="morning", held_out=True)
+    add("midnight_noon_audit", "hinglish", ["kal midnight"], expected_state="awaiting_slot", expected_writes=0, expected_date="2026-12-25", expected_slot=None, held_out=True)
+    add("midnight_noon_audit", "hi", ["कल आधी रात"], expected_state="awaiting_slot", expected_writes=0, expected_date="2026-12-25", expected_slot=None, held_out=True)
+    add("midnight_noon_audit", "hi", ["आधी रात"], expected_state="awaiting_reply", expected_writes=0, expected_slot=None, held_out=True)
+    add("midnight_noon_audit", "ta", ["நள்ளிரவு"], expected_state="awaiting_reply", expected_writes=0, expected_slot=None, held_out=True)
+    add("midnight_noon_audit", "hinglish", ["kal 12 pm", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="afternoon", held_out=True)
+    add("midnight_noon_audit", "hinglish", ["kal noon", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="afternoon", held_out=True)
+    add("midnight_noon_audit", "hinglish", ["kal dopahar 12 baje", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="afternoon", held_out=True)
+    add("midnight_noon_audit", "hinglish", ["kal 12 baje", "afternoon", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="afternoon", held_out=True)
+
+    # 8b. Minute-level frozen IST clock & midnight transitions (8)
+    add("minute_clock_audit", "hinglish", ["aaj 5:45 pm"], expected_state="awaiting_confirmation", expected_writes=0, expected_date="2026-12-24", expected_slot="evening", now_hour_ist=17, now_minute_ist=10, held_out=True)
+    add("minute_clock_audit", "hinglish", ["aaj 5:45 pm", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-24", expected_slot="evening", now_hour_ist=17, now_minute_ist=10, held_out=True)
+    add("minute_clock_audit", "hinglish", ["aaj 5:45 pm"], expected_state="awaiting_slot", expected_writes=0, expected_date="2026-12-24", expected_slot=None, now_hour_ist=17, now_minute_ist=46, held_out=True)
+    add("minute_clock_audit", "hinglish", ["aaj 5:45 pm", "kal evening", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="evening", now_hour_ist=17, now_minute_ist=46, held_out=True)
+    add("minute_clock_audit", "en", ["today 6:00 pm"], expected_state="awaiting_confirmation", expected_writes=0, expected_date="2026-12-24", expected_slot="evening", now_hour_ist=17, now_minute_ist=59, held_out=True)
+    add("minute_clock_audit", "en", ["today 6:00 pm"], expected_state="awaiting_slot", expected_writes=0, expected_date="2026-12-24", expected_slot=None, now_hour_ist=18, now_minute_ist=0, held_out=True)
+    add("minute_clock_audit", "hinglish", ["kal 9 am", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="morning", now_hour_ist=23, now_minute_ist=55, now_day_ist=24, held_out=True)
+    add("minute_clock_audit", "hinglish", ["aaj 9 am", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="morning", now_hour_ist=0, now_minute_ist=5, now_day_ist=25, held_out=True)
+
+    # 8c. Pending confirmation corrections & ambiguity non-inheritance (10)
+    add("pending_correction_audit", "hinglish", ["kal evening", "aaj 9 am"], expected_state="awaiting_slot", expected_writes=0, expected_date="2026-12-24", expected_slot=None, now_hour_ist=14, now_minute_ist=0, held_out=True)
+    add("pending_correction_audit", "hinglish", ["kal evening", "aaj 9 am", "yes"], expected_state="awaiting_slot", expected_writes=0, expected_date="2026-12-24", expected_slot=None, now_hour_ist=14, now_minute_ist=0, held_out=True)
+    add("pending_correction_audit", "hinglish", ["kal evening", "aaj 9 am", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-24", expected_slot="morning", now_hour_ist=8, now_minute_ist=0, held_out=True)
+    add("pending_correction_audit", "hinglish", ["kal evening", "kal 5 baje"], expected_state="awaiting_slot", expected_writes=0, expected_date="2026-12-25", expected_slot=None, held_out=True)
+    add("pending_correction_audit", "hinglish", ["kal evening", "kal 5 baje", "morning", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-25", expected_slot="morning", held_out=True)
+    add("pending_correction_audit", "hinglish", ["kal evening", "kal 12 am"], expected_state="awaiting_slot", expected_writes=0, expected_date="2026-12-25", expected_slot=None, held_out=True)
+    add("pending_correction_audit", "hinglish", ["aaj morning", "aaj 5:45 pm"], expected_state="awaiting_slot", expected_writes=0, expected_date="2026-12-24", expected_slot=None, now_hour_ist=17, now_minute_ist=46, held_out=True)
+    add("pending_correction_audit", "hinglish", ["aaj morning", "aaj 5:45 pm", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-24", expected_slot="evening", now_hour_ist=17, now_minute_ist=10, held_out=True)
+    add("pending_correction_audit", "hinglish", ["kal evening", "Sunday", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-26", expected_slot="evening", held_out=True)
+    add("pending_correction_audit", "hinglish", ["Sunday evening", "Saturday subah", "yes"], expected_state="resolved", expected_outcome="reattempt", expected_writes=1, expected_date="2026-12-26", expected_slot="morning", held_out=True)
+
     return scenarios
 
 
@@ -353,6 +395,7 @@ def run_qa_suite() -> dict[str, Any]:
 
     passed = 0
     failed_cases: list[dict[str, Any]] = []
+    scenario_results: list[dict[str, Any]] = []
     unauthorized_writes = 0
     duplicate_bookings = 0
     clarify_repeats = 0
@@ -394,7 +437,14 @@ def run_qa_suite() -> dict[str, Any]:
                 transport=httpx.MockTransport(handler),
                 sleep=lambda _: asyncio.sleep(0),
             )
-            now_dt = datetime(2026, 12, 24, int(sc["now_hour_ist"]), 0, tzinfo=IST)
+            now_dt = datetime(
+                2026,
+                12,
+                int(sc.get("now_day_ist", 24)),
+                int(sc["now_hour_ist"]),
+                int(sc.get("now_minute_ist", 0)),
+                tzinfo=IST,
+            )
             orch = ConversationOrchestrator(
                 db,
                 tms,
@@ -417,6 +467,16 @@ def run_qa_suite() -> dict[str, Any]:
                     prev_clarify_text = None
 
             db.refresh(conv)
+            idem_rows = db.scalars(select(TmsIdempotencyRecord).where(TmsIdempotencyRecord.awb == ship.awb)).all()
+            selected_date = None
+            selected_slot = None
+            if isinstance(conv.pending_payload_json, dict):
+                selected_date = conv.pending_payload_json.get("date")
+                selected_slot = conv.pending_payload_json.get("slot")
+            elif idem_rows and isinstance(idem_rows[0].request_payload_json, dict):
+                selected_date = idem_rows[0].request_payload_json.get("date")
+                selected_slot = idem_rows[0].request_payload_json.get("slot")
+
             reasons: list[str] = []
             if conv.state != sc["expected_state"]:
                 reasons.append(f"state expected {sc['expected_state']} got {conv.state}")
@@ -429,27 +489,63 @@ def run_qa_suite() -> dict[str, Any]:
                     duplicate_bookings += 1
                 reasons.append(f"writes expected {sc['expected_writes']} got {len(writes)}")
             if sc["expected_date"]:
-                idem = db.scalars(select(TmsIdempotencyRecord).where(TmsIdempotencyRecord.awb == ship.awb)).all()
-                payload_date = (conv.pending_payload_json or {}).get("date")
-                # Check persisted date via message text or pending_payload
-                if payload_date and payload_date != sc["expected_date"]:
-                    reasons.append(f"date expected {sc['expected_date']} got {payload_date}")
-                elif not any(sc["expected_date"] in r for r in last_replies) and (payload_date != sc["expected_date"]):
+                if selected_date and selected_date != sc["expected_date"]:
+                    reasons.append(f"date expected {sc['expected_date']} got {selected_date}")
+                elif not selected_date and not any(sc["expected_date"] in r for r in last_replies):
                     reasons.append(f"date {sc['expected_date']} missing in reply/payload")
-            if sc["forbid_slot_leak"] and last_replies and sc["forbid_slot_leak"] in last_replies[0].lower() and "clarify" not in (conv.messages[-1].intent_detected or ""):
-                # Ensure e.g. 'shampoo' didn't trigger evening slot confirmation
-                if conv.pending_action == "reattempt":
+            if sc.get("expected_slot") is not None:
+                if selected_slot != sc["expected_slot"]:
+                    reasons.append(f"slot expected {sc['expected_slot']} got {selected_slot}")
+            if sc["forbid_slot_leak"]:
+                # Ensure forbidden slot was not selected into pending/booked state (distinct from option text).
+                if selected_slot == sc["forbid_slot_leak"] or (
+                    conv.state == "awaiting_confirmation"
+                    and conv.pending_action == "reattempt"
+                    and last_replies
+                    and sc["forbid_slot_leak"] in last_replies[0].lower()
+                ):
                     reasons.append(f"false positive triggered {conv.pending_action}")
             if conv.language != sc["expected_lang"]:
                 reasons.append(f"lang expected {sc['expected_lang']} got {conv.language}")
 
             # Check duplicate idempotency rows
-            idem_count = len(db.scalars(select(TmsIdempotencyRecord).where(TmsIdempotencyRecord.awb == ship.awb)).all())
+            idem_count = len(idem_rows)
             if idem_count > 1:
                 duplicate_bookings += 1
                 reasons.append(f"duplicate idempotency rows={idem_count}")
 
             ok = len(reasons) == 0
+            scenario_results.append(
+                {
+                    "scenario_id": sc["id"],
+                    "category": sc["category"],
+                    "turns": sc["turns"],
+                    "expected_result": {
+                        "state": sc["expected_state"],
+                        "outcome": sc["expected_outcome"],
+                        "writes": sc["expected_writes"],
+                        "date": sc["expected_date"],
+                        "slot": sc.get("expected_slot"),
+                        "language": sc["expected_lang"],
+                    },
+                    "actual_result": {
+                        "state": conv.state,
+                        "outcome": conv.resolved_outcome,
+                        "writes": len(writes),
+                        "selected_date": selected_date,
+                        "selected_slot": selected_slot,
+                        "language": conv.language,
+                        "last_reply": last_replies[0] if last_replies else None,
+                    },
+                    "final_state": conv.state,
+                    "selected_date": selected_date,
+                    "selected_slot": selected_slot,
+                    "language": conv.language,
+                    "tms_write_count": len(writes),
+                    "passed": ok,
+                    "failure_reason": "; ".join(reasons) if reasons else None,
+                }
+            )
             if sc["is_multi_turn"]:
                 multi_turn_total += 1
                 if ok:
@@ -471,6 +567,20 @@ def run_qa_suite() -> dict[str, Any]:
             os.environ["GEMINI_API_KEY"] = old_gem
         get_settings.cache_clear()
 
+    from collections import Counter
+
+    seq_counts = Counter((tuple(s["turns"]), s["initial_lang"], s["now_hour_ist"], s["now_minute_ist"]) for s in scenarios)
+    turn_only_counts = Counter(tuple(s["turns"]) for s in scenarios)
+    repeated_turn_sequences = [
+        {
+            "turns": list(seq),
+            "count": cnt,
+            "categories": sorted({s["category"] for s in scenarios if tuple(s["turns"]) == seq}),
+        }
+        for seq, cnt in turn_only_counts.items()
+        if cnt > 1
+    ]
+
     total = len(scenarios)
     return {
         "total_scenarios": total,
@@ -484,7 +594,14 @@ def run_qa_suite() -> dict[str, Any]:
         "unauthorized_tms_writes": unauthorized_writes,
         "duplicate_bookings": duplicate_bookings,
         "consecutive_clarify_repeats": clarify_repeats,
+        "uniqueness_audit": {
+            "total_scenarios": total,
+            "unique_turn_sequences": len(turn_only_counts),
+            "unique_full_context_tuples": len(seq_counts),
+            "intentional_repetitions": repeated_turn_sequences,
+        },
         "failures": failed_cases,
+        "scenario_results": scenario_results,
     }
 
 

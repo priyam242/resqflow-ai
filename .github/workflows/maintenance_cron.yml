@@ -27,6 +27,20 @@ jobs:
             exit 1
           fi
 
+      - name: Wake dormant Render instance safely via read-only GET /api/health
+        env:
+          RESQFLOW_APP_URL: ${{ vars.RESQFLOW_APP_URL }}
+        run: |
+          HEALTH_URL="${RESQFLOW_APP_URL%/}/api/health"
+          for attempt in 1 2 3 4 5 6; do
+            HC=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 25 "$HEALTH_URL" || echo "000")
+            echo "Warmup attempt $attempt -> HTTP $HC"
+            if [ "$HC" = "200" ]; then
+              break
+            fi
+            sleep 10
+          done
+
       - name: Trigger restricted maintenance endpoint (single attempt, no blind retries)
         id: tick
         env:

@@ -227,14 +227,31 @@ def confirm_reattempt_with_time_disclaimer(
     )
 
 
-def elapsed_slot_today(date_str: str, slot: str, lang: LanguageCode) -> str:
+def elapsed_slot_today(
+    date_str: str,
+    slot: str,
+    lang: LanguageCode,
+    *,
+    exact_time: str | None = None,
+) -> str:
+    label = f"{exact_time} ({slot})" if exact_time else slot
+    if slot == "evening":
+        return _pick(
+            lang,
+            {
+                "en": f"Today's {label} window ({date_str}) has already passed. Which slot tomorrow works best (morning, afternoon, or evening)?",
+                "hi": f"आज का {label} समय ({date_str}) बीत चुका है। क्या हम कल सुबह, दोपहर या शाम का कोई स्लॉट चुनें?",
+                "hinglish": f"Aaj ka {label} time ({date_str}) already nikal chuka hai. Kal subah, dopahar, ya shaam mein se kaunsa slot theek rahega?",
+                "ta": f"இன்றைய {label} நேரம் ({date_str}) கடந்துவிட்டது. நாளை காலை, மதியம் அல்லது மாலை எந்த நேரம் வசதியாக இருக்கும்?",
+            },
+        )
     return _pick(
         lang,
         {
-            "en": f"Today's {slot} window ({date_str}) has already passed. Would you like an evening slot today or delivery tomorrow?",
-            "hi": f"आज का {slot} समय ({date_str}) बीत चुका है। क्या आप आज शाम या कल का कोई स्लॉट चुनना चाहेंगे?",
-            "hinglish": f"Aaj ka {slot} slot ({date_str}) already nikal chuka hai. Kya aap aaj evening ya kal koi aur slot chahenge?",
-            "ta": f"இன்றைய {slot} நேரம் ({date_str}) கடந்துவிட்டது. இன்று மாலை அல்லது நாளை வேறு நேரம் வேண்டுமா?",
+            "en": f"Today's {label} window ({date_str}) has already passed. Would you like an evening slot today or delivery tomorrow?",
+            "hi": f"आज का {label} समय ({date_str}) बीत चुका है। क्या आप आज शाम या कल का कोई स्लॉट चुनना चाहेंगे?",
+            "hinglish": f"Aaj ka {label} slot ({date_str}) already nikal chuka hai. Kya aap aaj evening ya kal koi aur slot chahenge?",
+            "ta": f"இன்றைய {label} நேரம் ({date_str}) கடந்துவிட்டது. இன்று மாலை அல்லது நாளை வேறு நேரம் வேண்டுமா?",
         },
     )
 
@@ -247,6 +264,29 @@ def invalid_calendar_date(lang: LanguageCode) -> str:
             "hi": "यह कैलेंडर तारीख मान्य नहीं है। कृपया आज से 3 दिन के भीतर (सोम–शनि) कोई सही तारीख बताएं।",
             "hinglish": "Yeh calendar date sahi nahi lag rahi. Please aaj se 3 din ke andar (Mon-Sat) koi valid din batayein.",
             "ta": "இந்தத் தேதி சரியானதாகத் தெரியவில்லை. இன்று முதல் 3 நாட்களுக்குள் (திங்கள்–சனி) சரியான நாளைத் தெரிவிக்கவும்.",
+        },
+    )
+
+
+def unsupported_delivery_time(time_label: str | None, date_str: str | None, lang: LanguageCode) -> str:
+    t_txt = f" ({time_label})" if time_label else ""
+    if date_str:
+        return _pick(
+            lang,
+            {
+                "en": f"Midnight/late-night delivery{t_txt} is unavailable for COD shipments. Which daytime slot works on {date_str}: morning, afternoon, or evening?",
+                "hi": f"आधी रात / देर रात{t_txt} की डिलीवरी उपलब्ध नहीं है। {date_str} को सुबह, दोपहर या शाम में से कौन सा समय ठीक रहेगा?",
+                "hinglish": f"Midnight / late-night delivery{t_txt} available nahi hai. {date_str} ke liye morning, afternoon, ya evening slot mein se kaunsa sahi rahega?",
+                "ta": f"நள்ளிரவு / இரவு நேர டெலிவரி{t_txt} கிடைக்காது. {date_str} அன்று காலை, மதியம் அல்லது மாலை ஆகியவற்றில் எது வசதியாக இருக்கும்?",
+            },
+        )
+    return _pick(
+        lang,
+        {
+            "en": f"Midnight/late-night delivery{t_txt} is unavailable for COD shipments. Please choose a valid day (Mon–Sat) and morning, afternoon, or evening slot.",
+            "hi": f"आधी रात / देर रात{t_txt} की डिलीवरी उपलब्ध नहीं है। कृपया सही दिन (सोम–शनि) और सुबह, दोपहर या शाम का स्लॉट बताएं।",
+            "hinglish": f"Midnight / late-night delivery{t_txt} available nahi hai. Please valid din (Mon-Sat) aur morning, afternoon, ya evening slot batayein.",
+            "ta": f"நள்ளிரவு / இரவு நேர டெலிவரி{t_txt} கிடைக்காது. தயவுசெய்து தகுதியான நாள் (திங்கள்–சனி) மற்றும் காலை, மதியம் அல்லது மாலை நேரத்தைத் தெரிவிக்கவும்.",
         },
     )
 

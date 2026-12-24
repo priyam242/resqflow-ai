@@ -274,8 +274,15 @@ class TimeExtraction:
 
     slot: SlotType | None
     explicit_hour_24: int | None = None
+    explicit_minute: int = 0
     exact_time_label: str | None = None
     is_ambiguous_hour: bool = False
+    is_unsupported_time: bool = False
+
+
+def _is_unsupported_delivery_hour(hr24: int) -> bool:
+    """Only daytime delivery windows (06:00 through 21:59) map cleanly to COD carrier slots."""
+    return hr24 < 6 or hr24 >= 22
 
 
 def extract_time_and_slot(text: str) -> TimeExtraction:
@@ -283,13 +290,28 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
     normalized = _transliterate_indic_digits(text or "")
     lower = normalized.lower()
 
+    has_midnight_cue = bool(
+        re.search(r"\b(?:midnight|aadhi\s+raat|adhi\s+raat)\b", lower)
+        or any(tok in normalized for tok in ("आधी रात", "मध्यरात्रि", "நள்ளிரவு"))
+    )
+    has_night_cue = bool(
+        has_midnight_cue
+        or re.search(r"\b(?:night|raat|rat)\b", lower)
+        or any(tok in normalized for tok in ("रात", "रात्रि", "இரவு"))
+    )
+    has_noon_cue = bool(
+        re.search(r"\b(?:noon|midday)\b", lower)
+        or any(tok in normalized for tok in ("मध्याह्न", "நண்பகல்"))
+    )
+
     explicit_slot: SlotType | None = None
     if re.search(r"\b(?:morning|mrng|morn|subah|subhe|subha|subh|savere|svere)\b", lower) or any(
         tok in normalized for tok in ("सुबह", "सवेरे", "காலை")
     ):
         explicit_slot = "morning"
-    elif re.search(r"\b(?:afternoon|aftrnoon|dopahar|dopaher|dopher|dophar|noon)\b", lower) or any(
-        tok in normalized for tok in ("दोपहर", "மதியம்")
+    elif (
+        re.search(r"\b(?:afternoon|aftrnoon|dopahar|dopaher|dopher|dophar|noon|midday)\b", lower)
+        or any(tok in normalized for tok in ("दोपहर", "मध्याह्न", "மதியம்", "நண்பகல்"))
     ):
         explicit_slot = "afternoon"
     elif (
@@ -322,16 +344,28 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
     m_ampm = re.search(r"(?<![A-Za-z0-9])([1-9]|1[0-2])(?::([0-5]\d))?\s*(a\.?m\.?|p\.?m\.?)\b", lower)
     if m_ampm:
         hr12 = int(m_ampm.group(1))
+        mins_int = int(m_ampm.group(2) or 0)
         mins = m_ampm.group(2) or "00"
         mer = m_ampm.group(3).replace(".", "")
         hr24 = hr12 % 12 + (12 if mer == "pm" else 0)
+        label = f"{hr12}:{mins} {mer.upper()}" if m_ampm.group(2) else f"{hr12} {mer.upper()}"
+        if _is_unsupported_delivery_hour(hr24):
+            return TimeExtraction(
+                slot=None,
+                explicit_hour_24=hr24,
+                explicit_minute=mins_int,
+                exact_time_label=label,
+                is_ambiguous_hour=False,
+                is_unsupported_time=True,
+            )
         inferred: SlotType = (
-            "morning" if 5 <= hr24 < 12 else ("afternoon" if 12 <= hr24 < 16 else "evening")
+            "morning" if 6 <= hr24 < 12 else ("afternoon" if 12 <= hr24 < 16 else "evening")
         )
         return TimeExtraction(
             slot=explicit_slot or inferred,
             explicit_hour_24=hr24,
-            exact_time_label=f"{hr12}:{mins} {mer.upper()}" if m_ampm.group(2) else f"{hr12} {mer.upper()}",
+            explicit_minute=mins_int,
+            exact_time_label=label,
             is_ambiguous_hour=False,
         )
 
@@ -343,46 +377,126 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
     if m_24:
         hr24 = int(m_24.group(1))
         mins = m_24.group(2)
-        if explicit_slot in {"afternoon", "evening"} and 1 <= hr24 <= 11:
+        mins_int = int(mins)
+        if has_night_cue and hr24 == 12:
+            hr24 = 0
+        elif explicit_slot in {"afternoon", "evening"} and 1 <= hr24 <= 11:
             hr24 += 12
+        if _is_unsupported_delivery_hour(hr24):
+            return TimeExtraction(
+                slot=None,
+                explicit_hour_24=hr24,
+                explicit_minute=mins_int,
+                exact_time_label=f"{hr24:02d}:{mins}",
+                is_ambiguous_hour=False,
+                is_unsupported_time=True,
+            )
         inferred_24: SlotType = (
-            "morning" if 5 <= hr24 < 12 else ("afternoon" if 12 <= hr24 < 16 else "evening")
+            "morning" if 6 <= hr24 < 12 else ("afternoon" if 12 <= hr24 < 16 else "evening")
         )
         return TimeExtraction(
             slot=explicit_slot or inferred_24,
             explicit_hour_24=hr24,
+            explicit_minute=mins_int,
             exact_time_label=f"{hr24:02d}:{mins}",
             is_ambiguous_hour=False,
         )
 
-    # Hindi / Hinglish "5 baje" / "6:30 baje" / "5 बजे"
+    # Hindi / Hinglish / Tamil hour markers: "12 baje", "raat 12 baje", "6:30 baje", "5 बजे", "நண்பகல் 12"
     m_baje = re.search(r"(?<![A-Za-z0-9])([1-9]|1\d|2[0-3])(?::([0-5]\d))?\s*(?:baje|bje|बजे)(?!\w)", lower)
-    if m_baje:
-        hr_raw = int(m_baje.group(1))
-        mins_baje = m_baje.group(2)
-        label = f"{hr_raw}:{mins_baje} baje" if mins_baje else f"{hr_raw} baje"
+    m_indic_word_hr = (
+        re.search(r"(?:நள்ளிரவு|நண்பகல்|மதியம்|காலை|மாலை|இரவு|रात|दोपहर|सुबह|शाम)\s*([1-9]|1\d|2[0-3])(?::([0-5]\d))?(?!\d)", normalized)
+        if m_baje is None
+        else None
+    )
+    m_hr = m_baje or m_indic_word_hr
+    if m_hr:
+        hr_raw = int(m_hr.group(1))
+        mins_str = m_hr.group(2)
+        mins_int = int(mins_str or 0)
+        suffix = " baje" if m_baje else ""
+        label = (f"{hr_raw}:{mins_str}{suffix}" if mins_str else f"{hr_raw}{suffix}").strip()
+
+        if has_midnight_cue or (has_night_cue and (hr_raw == 12 or hr_raw >= 10 or 1 <= hr_raw <= 5)):
+            hr24_night = 0 if hr_raw == 12 else (hr_raw + 12 if hr_raw >= 10 and hr_raw <= 11 else hr_raw)
+            return TimeExtraction(
+                slot=None,
+                explicit_hour_24=hr24_night,
+                explicit_minute=mins_int,
+                exact_time_label=label,
+                is_ambiguous_hour=False,
+                is_unsupported_time=True,
+            )
+        if has_night_cue and 7 <= hr_raw <= 9:
+            return TimeExtraction(
+                slot="evening",
+                explicit_hour_24=hr_raw + 12,
+                explicit_minute=mins_int,
+                exact_time_label=label,
+                is_ambiguous_hour=False,
+            )
         if explicit_slot is not None:
             hr24 = (hr_raw + 12) if (explicit_slot in {"afternoon", "evening"} and 1 <= hr_raw <= 11) else hr_raw
+            if _is_unsupported_delivery_hour(hr24):
+                return TimeExtraction(
+                    slot=None,
+                    explicit_hour_24=hr24,
+                    explicit_minute=mins_int,
+                    exact_time_label=label,
+                    is_ambiguous_hour=False,
+                    is_unsupported_time=True,
+                )
             return TimeExtraction(
                 slot=explicit_slot,
                 explicit_hour_24=hr24,
+                explicit_minute=mins_int,
                 exact_time_label=label,
                 is_ambiguous_hour=False,
             )
-        if 12 <= hr_raw <= 23:
-            inferred_baje: SlotType = "afternoon" if 12 <= hr_raw < 16 else "evening"
+        if 13 <= hr_raw <= 23:
+            if _is_unsupported_delivery_hour(hr_raw):
+                return TimeExtraction(
+                    slot=None,
+                    explicit_hour_24=hr_raw,
+                    explicit_minute=mins_int,
+                    exact_time_label=label,
+                    is_ambiguous_hour=False,
+                    is_unsupported_time=True,
+                )
+            inferred_baje: SlotType = "afternoon" if 13 <= hr_raw < 16 else "evening"
             return TimeExtraction(
                 slot=inferred_baje,
                 explicit_hour_24=hr_raw,
+                explicit_minute=mins_int,
                 exact_time_label=label,
                 is_ambiguous_hour=False,
             )
-        # Bare "5 baje" with no slot/am/pm marker -> ambiguous (morning vs evening)!
+        # Bare 12 ("kal 12 baje") or bare 1..11 ("kal 5 baje") without am/pm/noon/raat/slot -> ambiguous!
         return TimeExtraction(
             slot=None,
             explicit_hour_24=None,
+            explicit_minute=mins_int,
             exact_time_label=label,
             is_ambiguous_hour=True,
+        )
+
+    if has_midnight_cue:
+        return TimeExtraction(
+            slot=None,
+            explicit_hour_24=0,
+            explicit_minute=0,
+            exact_time_label="12:00 AM",
+            is_ambiguous_hour=False,
+            is_unsupported_time=True,
+        )
+
+    if has_noon_cue and explicit_slot == "afternoon":
+        return TimeExtraction(
+            slot="afternoon",
+            explicit_hour_24=12,
+            explicit_minute=0,
+            exact_time_label="12:00 PM",
+            is_ambiguous_hour=False,
         )
 
     return TimeExtraction(slot=explicit_slot)
@@ -613,6 +727,75 @@ def run_rules_engine(
     if invalid_calendar_date:
         return RuleMatch(intent="invalid_calendar_date")
 
+    def _build_reattempt_match(
+        target_date: date,
+        resolved_slot: SlotType | None,
+        *,
+        date_explicit: bool,
+    ) -> RuleMatch:
+        """Build normalized reattempt or unsupported-time RuleMatch uniformly for initial & corrected turns."""
+        if time_info.is_unsupported_time:
+            try:
+                valid_d = validate_ist_reattempt_date(target_date, today_ist=reference_today)
+                date_str: str | None = valid_d.isoformat()
+            except ValueError:
+                date_str = None
+            return RuleMatch(
+                intent="unsupported_time",
+                payload={
+                    "date": date_str,
+                    "exact_time": time_info.exact_time_label,
+                    "explicit_hour_24": time_info.explicit_hour_24,
+                    "explicit_minute": time_info.explicit_minute,
+                    "date_explicitly_provided": date_explicit,
+                },
+            )
+        effective_slot = None if time_info.is_ambiguous_hour else resolved_slot
+        try:
+            valid_date = validate_ist_reattempt_date(target_date, today_ist=reference_today)
+            return RuleMatch(
+                intent="reattempt",
+                payload={
+                    "date": valid_date.isoformat(),
+                    "slot": effective_slot,
+                    "exact_time": time_info.exact_time_label,
+                    "explicit_hour_24": time_info.explicit_hour_24,
+                    "explicit_minute": time_info.explicit_minute,
+                    "ambiguous_hour": time_info.is_ambiguous_hour,
+                    "date_explicitly_provided": date_explicit,
+                },
+            )
+        except ValueError as exc:
+            suggested = nearest_valid_ist_date(target_date, reference_today)
+            return RuleMatch(
+                intent="reattempt",
+                payload={
+                    "date": suggested.isoformat(),
+                    "slot": effective_slot or "morning",
+                    "requested_date": target_date.isoformat(),
+                    "requested_is_sunday": target_date.weekday() == 6,
+                    "exact_time": time_info.exact_time_label,
+                    "explicit_hour_24": time_info.explicit_hour_24,
+                    "explicit_minute": time_info.explicit_minute,
+                    "ambiguous_hour": time_info.is_ambiguous_hour,
+                    "date_explicitly_provided": date_explicit,
+                },
+                validation_error=str(exc) if not explicit_invalid_day else "sunday_or_out_of_range",
+                suggested_date=suggested.isoformat(),
+            )
+
+    if time_info.is_unsupported_time and not has_rto and not has_prepaid and not has_addr_marker:
+        fallback_date = (
+            date.fromisoformat(str(pending_payload["date"]))
+            if state in {"awaiting_slot", "awaiting_confirmation"} and pending_payload and pending_payload.get("date")
+            else nearest_valid_ist_date(reference_today + timedelta(days=1), reference_today)
+        )
+        return _build_reattempt_match(
+            req_date or fallback_date,
+            None,
+            date_explicit=(req_date is not None or state in {"awaiting_slot", "awaiting_confirmation"}),
+        )
+
     # Context 2: Contextual confirmation / negation / correction / clarification while awaiting_confirmation.
     # Evaluated BEFORE generic negation/ambiguity/intent rules so contextual pending state is preserved.
     if state == "awaiting_confirmation" and pending_action:
@@ -650,7 +833,12 @@ def run_rules_engine(
                 return RuleMatch(intent="rto", payload={"reason": "customer_requested_return"})
             if decision.needs_new_schedule:
                 return RuleMatch(intent="request_new_schedule")
-            if pending_action == "reattempt" and (decision.updated_slot is not None or decision.updated_date is not None):
+            if pending_action == "reattempt" and (
+                decision.updated_slot is not None
+                or decision.updated_date is not None
+                or time_info.is_ambiguous_hour
+                or time_info.is_unsupported_time
+            ):
                 base_date_str = str((pending_payload or {}).get("date") or "")
                 try:
                     base_date = decision.updated_date or (
@@ -660,21 +848,30 @@ def run_rules_engine(
                     )
                 except ValueError:
                     base_date = nearest_valid_ist_date(reference_today + timedelta(days=1), reference_today)
-                new_slot = decision.updated_slot or (pending_payload or {}).get("slot")
-                try:
-                    valid_date = validate_ist_reattempt_date(base_date, today_ist=reference_today)
-                    return RuleMatch(
-                        intent="reattempt",
-                        payload={"date": valid_date.isoformat(), "slot": new_slot},
-                    )
-                except ValueError as exc:
-                    suggested = nearest_valid_ist_date(base_date, reference_today)
-                    return RuleMatch(
-                        intent="reattempt",
-                        payload={"date": suggested.isoformat(), "slot": new_slot or "morning"},
-                        validation_error=str(exc) if not explicit_invalid_day else "sunday_or_out_of_range",
-                        suggested_date=suggested.isoformat(),
-                    )
+                # Never inherit the stale slot if the new message introduces unresolved time ambiguity/unsupported time.
+                new_slot: SlotType | None = (
+                    None
+                    if (time_info.is_ambiguous_hour or time_info.is_unsupported_time)
+                    else (decision.updated_slot or (pending_payload or {}).get("slot"))
+                )
+                return _build_reattempt_match(
+                    base_date,
+                    new_slot,
+                    date_explicit=True,
+                )
+
+    if (
+        state == "awaiting_confirmation"
+        and pending_action == "reattempt"
+        and time_info.is_ambiguous_hour
+        and pending_payload
+        and pending_payload.get("date")
+    ):
+        return _build_reattempt_match(
+            req_date or date.fromisoformat(str(pending_payload["date"])),
+            None,
+            date_explicit=True,
+        )
 
     if is_human_request(text):
         return RuleMatch(intent="human_request")
@@ -701,43 +898,14 @@ def run_rules_engine(
         return RuleMatch(intent="clarify")
 
     # Context 3: Awaiting only slot when date was already captured (ONLY reuse date if no new date/invalid day was mentioned!).
-    if state == "awaiting_slot" and pending_payload and slot and req_date is None:
+    if state == "awaiting_slot" and pending_payload and req_date is None and (slot or time_info.is_ambiguous_hour):
         base_d = date.fromisoformat(str(pending_payload["date"]))
-        if base_d.weekday() == 6 or base_d < reference_today or base_d > reference_today + timedelta(days=3):
-            suggested = nearest_valid_ist_date(base_d, reference_today)
-            return RuleMatch(
-                intent="reattempt",
-                payload={"date": suggested.isoformat(), "slot": slot, "exact_time": time_info.exact_time_label, "explicit_hour_24": time_info.explicit_hour_24},
-                validation_error="sunday_or_out_of_range",
-                suggested_date=suggested.isoformat(),
-            )
-        return RuleMatch(
-            intent="reattempt",
-            payload={
-                "date": pending_payload["date"],
-                "slot": slot,
-                "exact_time": time_info.exact_time_label,
-                "explicit_hour_24": time_info.explicit_hour_24,
-            },
-        )
+        return _build_reattempt_match(base_d, slot, date_explicit=True)
 
     # Context 4: Awaiting only date when slot was already captured.
-    if state == "awaiting_date" and pending_payload and req_date is not None and slot is None:
+    if state == "awaiting_date" and pending_payload and req_date is not None and slot is None and not time_info.is_ambiguous_hour:
         saved_slot = pending_payload.get("slot")
-        try:
-            valid_date = validate_ist_reattempt_date(req_date, today_ist=reference_today)
-            return RuleMatch(
-                intent="reattempt",
-                payload={"date": valid_date.isoformat(), "slot": saved_slot},
-            )
-        except ValueError as exc:
-            suggested = nearest_valid_ist_date(req_date, reference_today)
-            return RuleMatch(
-                intent="reattempt",
-                payload={"date": suggested.isoformat(), "slot": saved_slot or "morning"},
-                validation_error=str(exc) if not explicit_invalid_day else "sunday_or_out_of_range",
-                suggested_date=suggested.isoformat(),
-            )
+        return _build_reattempt_match(req_date, saved_slot, date_explicit=True)
 
     if has_rto:
         return RuleMatch(intent="rto", payload={"reason": "customer_requested_return"})
@@ -759,33 +927,6 @@ def run_rules_engine(
             if state == "awaiting_slot" and pending_payload and pending_payload.get("date")
             else nearest_valid_ist_date(reference_today + timedelta(days=1), reference_today)
         )
-        # Check Sunday / past / >+3d BEFORE silently returning valid date!
-        try:
-            valid_date = validate_ist_reattempt_date(chosen_date, today_ist=reference_today)
-            return RuleMatch(
-                intent="reattempt",
-                payload={
-                    "date": valid_date.isoformat(),
-                    "slot": slot,
-                    "exact_time": time_info.exact_time_label,
-                    "explicit_hour_24": time_info.explicit_hour_24,
-                    "ambiguous_hour": time_info.is_ambiguous_hour,
-                    "date_explicitly_provided": req_date is not None,
-                },
-            )
-        except ValueError as exc:
-            suggested = nearest_valid_ist_date(chosen_date, reference_today)
-            return RuleMatch(
-                intent="reattempt",
-                payload={
-                    "date": suggested.isoformat(),
-                    "slot": slot or "morning",
-                    "requested_date": chosen_date.isoformat(),
-                    "requested_is_sunday": chosen_date.weekday() == 6,
-                    "exact_time": time_info.exact_time_label,
-                },
-                validation_error=str(exc) if not explicit_invalid_day else "sunday_or_out_of_range",
-                suggested_date=suggested.isoformat(),
-            )
+        return _build_reattempt_match(chosen_date, slot, date_explicit=(req_date is not None))
 
     return None
