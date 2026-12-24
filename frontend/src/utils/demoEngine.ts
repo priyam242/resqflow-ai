@@ -647,7 +647,7 @@ export function simulateDemoCustomerTurn(
     const hasPrepaid = /\b(?:pay\s+online|online\s+pay|online\s+payment|upi|payment\s+link|prepaid|prepiad)\b|ऑनलाइन|ஆன்லைன்/.test(lower);
     const hasRto =
       !/\b(?:don't|dont|do\s+not|not|nahi|mat)\s+(?:cancel|rto)\b|cancel\s+(?:nahi|mat)/i.test(lower) &&
-      /\b(?:cancel\s+(?:it|order|my\s+order|the\s+order)|return\s+it|send\s+back|rto|wapas\s+bhej|wapas\s+le\s+jao|cancel\s+karo)\b|रद्द|திருப்பி/.test(lower);
+      /\b(?:cancel\s+(?:it|order|my\s+order|the\s+order|karo|kar\s*do)|return\s+it|send\s+back|rto|wapas\s+bhej|wapas\s+le\s+jao|order\s+nahi\s+chahiye)\b|रद्द|திருப்பி/.test(lower);
     const hasAddrKeyword =
       (/\b(?:address|house\s+no|flat|plot|sector|road|street|lane|colony|nagar|landmark|pincode|pin\s+code|change\s+address|naya\s+pata)\b|पता|முகவரி/.test(lower) ||
         (/\bpata\b/i.test(lower) && !/\b(?:pata\s+nahi|nahi\s+pata|kya\s+pata)\b/i.test(lower)));
@@ -721,6 +721,8 @@ export function simulateDemoCustomerTurn(
     // 6. Explicit rejection/negation without valid replacement -> clear confirmation, zero execution
     else if (
       (hasExplicitNegation || NEGATIVE_EXACT.has(norm)) &&
+      !hasRto &&
+      !hasPrepaid &&
       !parsedTime.contrastive &&
       !parsedDate.contrastive &&
       parsedDate.dateIso === null &&
@@ -825,7 +827,11 @@ export function simulateDemoCustomerTurn(
         (istNow.hour > parsedTime.hour24 || (istNow.hour === parsedTime.hour24 && istNow.minute >= parsedTime.minute));
 
       if (parsedDate.invalidOrOob) {
-        const altIso = nearestValidIstDate(targetIso, nowMs);
+        const baseFallback =
+          targetIso < istNow.dateStr
+            ? addDaysIso(istNow.year, istNow.month, istNow.day, 1).iso
+            : targetIso;
+        const altIso = nearestValidIstDate(baseFallback, nowMs);
         const altSlot = effectiveSlot ?? "morning";
         detail.conversation.state = "awaiting_confirmation";
         detail.conversation.pending_action = "reattempt";

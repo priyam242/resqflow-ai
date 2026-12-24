@@ -678,10 +678,19 @@ export default function App() {
       const nextMode = detail.conversation.assigned_mode === "human" ? "ai" : "human";
       const nextDetail = structuredClone(detail);
       nextDetail.conversation.assigned_mode = nextMode;
+      if (nextMode === "human") {
+        nextDetail.conversation.state = "human_active";
+      } else if (nextDetail.conversation.state === "human_active") {
+        nextDetail.conversation.state = nextDetail.conversation.pending_action
+          ? "awaiting_confirmation"
+          : "awaiting_reply";
+      }
       const cid = nextDetail.conversation.id;
       const updatedDetails = { ...demoDetails, [cid]: nextDetail };
       const updatedSummaries = demoSummaries.map((item) =>
-        item.id === cid ? { ...item, assigned_mode: nextMode } : item
+        item.id === cid
+          ? { ...item, assigned_mode: nextMode, state: nextDetail.conversation.state }
+          : item
       );
       setDemoDetails(updatedDetails);
       setDemoSummaries(updatedSummaries);
