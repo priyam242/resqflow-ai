@@ -92,7 +92,9 @@ export const EvaluationLabPage: React.FC<EvaluationLabPageProps> = ({
                 ₹{report.cost_per_actioned_shipment_inr ?? report.total_estimated_cost_inr ?? 0}
               </div>
               <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                Confirmed Cost / Rescue: N/A · ₹10 Benchmark Unverified
+                {(report.total_estimated_cost_inr ?? 0) === 0
+                  ? "0 Gemini fallback calls in offline rules eval (live Gate 3 costs tracked on Overview) · ₹10 target N/A"
+                  : "Confirmed Cost / Rescue: N/A · ₹10 Benchmark Unverified"}
               </p>
             </div>
 

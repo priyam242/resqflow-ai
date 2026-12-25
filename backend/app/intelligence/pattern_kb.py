@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -224,6 +225,58 @@ def lookup_approved_pattern(
     return None
 
 
+def _normalized_slots_dict(slots_json: dict[str, Any] | None) -> dict[str, Any]:
+    return json.loads(json.dumps(slots_json or {}, sort_keys=True))
+
+
+def _find_matching_active_approved(
+    db: Session,
+    *,
+    normalized_pattern: str,
+    language: str,
+    intent: str,
+    slots_dict: dict[str, Any],
+) -> ApprovedPattern | None:
+    existing_rows = db.scalars(
+        select(ApprovedPattern).where(
+            ApprovedPattern.normalized_pattern == normalized_pattern,
+            ApprovedPattern.language == language,
+            ApprovedPattern.intent == intent,
+            ApprovedPattern.is_active.is_(True),
+        )
+    ).all()
+    target = _normalized_slots_dict(slots_dict)
+    for row in existing_rows:
+        if _normalized_slots_dict(row.slots_json) == target:
+            return row
+    return None
+
+
+def _find_matching_pending_candidate(
+    db: Session,
+    *,
+    proposed_pattern: str,
+    language: str,
+    proposed_intent: str,
+    slots_dict: dict[str, Any],
+) -> PatternCandidate | None:
+    pending_rows = db.scalars(
+        select(PatternCandidate)
+        .where(
+            PatternCandidate.proposed_pattern == proposed_pattern,
+            PatternCandidate.language == language,
+            PatternCandidate.proposed_intent == proposed_intent,
+            PatternCandidate.status == "pending_approval",
+        )
+        .order_by(PatternCandidate.id.asc())
+    ).all()
+    target = _normalized_slots_dict(slots_dict)
+    for row in pending_rows:
+        if _normalized_slots_dict(row.slots_json) == target:
+            return row
+    return None
+
+
 def record_pattern_candidate(
     db: Session,
     *,
@@ -282,12 +335,34 @@ def record_pattern_candidate(
     except (ValueError, ValidationError):
         return None
 
-    candidate = PatternCandidate(
-        scrubbed_sample=canonical[:512],
-        proposed_pattern=normalize_pattern_text(canonical)[:512],
+    norm_pattern = normalize_pattern_text(canonical)[:512]
+    spec_dict = spec.model_dump(mode="json")
+
+    if _find_matching_active_approved(
+        db,
+        normalized_pattern=norm_pattern,
+        language=payload.language,
+        intent=proposed_intent,
+        slots_dict=spec_dict,
+    ) is not None:
+        return None
+
+    existing_pending = _find_matching_pending_candidate(
+        db,
+        proposed_pattern=norm_pattern,
         language=payload.language,
         proposed_intent=proposed_intent,
-        slots_json=spec.model_dump(mode="json"),
+        slots_dict=spec_dict,
+    )
+    if existing_pending is not None:
+        return existing_pending
+
+    candidate = PatternCandidate(
+        scrubbed_sample=canonical[:512],
+        proposed_pattern=norm_pattern,
+        language=payload.language,
+        proposed_intent=proposed_intent,
+        slots_json=spec_dict,
         status="pending_approval",
     )
     db.add(candidate)
@@ -318,23 +393,67 @@ def approve_pattern_candidate(
         )
 
     canonical = " ".join(["cues", candidate.language, *spec.cue_tags])[:512]
+    norm_pattern = normalize_pattern_text(canonical)[:512]
+    spec_dict = spec.model_dump(mode="json")
+    now = datetime.now(timezone.utc)
     candidate.status = "approved"
     candidate.reviewed_by = approved_by
-    candidate.reviewed_at = datetime.now(timezone.utc)
+    candidate.reviewed_at = now
 
-    approved = ApprovedPattern(
-        pattern_text=canonical,
-        normalized_pattern=normalize_pattern_text(canonical)[:512],
+    approved = _find_matching_active_approved(
+        db,
+        normalized_pattern=norm_pattern,
         language=candidate.language,
         intent=candidate.proposed_intent,
-        slots_json=spec.model_dump(mode="json"),
-        approved_by=approved_by,
-        is_active=True,
+        slots_dict=spec_dict,
     )
-    db.add(approved)
+    if approved is None:
+        approved = ApprovedPattern(
+            pattern_text=canonical,
+            normalized_pattern=norm_pattern,
+            language=candidate.language,
+            intent=candidate.proposed_intent,
+            slots_json=spec_dict,
+            approved_by=approved_by,
+            is_active=True,
+        )
+        db.add(approved)
+        db.flush()
+
+    sibling_pending = db.scalars(
+        select(PatternCandidate).where(
+            PatternCandidate.id != candidate.id,
+            PatternCandidate.proposed_pattern == candidate.proposed_pattern,
+            PatternCandidate.language == candidate.language,
+            PatternCandidate.proposed_intent == candidate.proposed_intent,
+            PatternCandidate.status == "pending_approval",
+        )
+    ).all()
+    for sib in sibling_pending:
+        if _normalized_slots_dict(sib.slots_json) == _normalized_slots_dict(spec_dict):
+            sib.status = "rejected"
+            sib.reviewed_by = f"superseded_by_approval:{approved.id}"
+            sib.reviewed_at = now
+
     db.commit()
     db.refresh(approved)
     return approved
+
+
+def set_approved_pattern_active(
+    db: Session,
+    *,
+    pattern_id: int,
+    is_active: bool,
+) -> ApprovedPattern:
+    """Activate or deactivate an existing Gate 2 ApprovedPattern."""
+    pattern = db.get(ApprovedPattern, pattern_id)
+    if pattern is None:
+        raise LookupError(f"ApprovedPattern {pattern_id} not found.")
+    pattern.is_active = bool(is_active)
+    db.commit()
+    db.refresh(pattern)
+    return pattern
 
 
 def reject_pattern_candidate(

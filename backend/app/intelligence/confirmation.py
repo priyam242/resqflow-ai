@@ -29,6 +29,8 @@ _AFFIRMATIVE_EXACT: frozenset[str] = frozenset(
         "yes confirm",
         "yes confirm it",
         "yes correct",
+        "yes that is correct",
+        "yes send link",
         "correct",
         "thats correct",
         "that's correct",
@@ -57,12 +59,20 @@ _AFFIRMATIVE_EXACT: frozenset[str] = frozenset(
         "haan",
         "haa",
         "han",
+        "ha ok",
+        "hn ok",
+        "hnji",
+        "hanji",
+        "haan ji",
+        "han ji",
         "haan bhai",
         "haan kar do",
         "haan kardo",
         "haan krdo",
         "haan kr do",
         "haan bhej do",
+        "haan bhejo",
+        "bhejo",
         "done hai",
         "haan pakka",
         "haan pakka kar do",
@@ -321,6 +331,24 @@ def is_human_request(text: str) -> bool:
     return False
 
 
+_EXPLICIT_BOOKING_REJECT_RE = re.compile(
+    r"(?:"
+    r"\b(?:dont|don't|do\s+not)\s+(?:book|schedule|proceed|confirm)\b|"
+    r"\b(?:book|confirm|schedule)\s+mat\s+kar\w*\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_TRUE_UNCERTAINTY_NO_OVERRIDE_RE = re.compile(
+    r"(?:"
+    r"\b(?:maybe|not\s+sure|unsure|confused|let\s+me\s+(?:think|check)|hold\s+on|maybe\s+later|later|if\s+possible|shayad|pakka\s+nahi(?:\s+hai)?|soch\s+ke|agar\s+ho\s+sake)\b|"
+    r"शायद|पक्का\s*नहीं|अभी\s*पक्का\s*नहीं|सोच\s*(?:के|कर)|"
+    r"நிச்சயமில்லை"
+    r")",
+    re.IGNORECASE,
+)
+
+
 def classify_confirmation_reply(
     text: str,
     *,
@@ -358,6 +386,15 @@ def classify_confirmation_reply(
         )
 
     # Negated cancellation ("Don't cancel my order", "Cancel nahi karna", "कैंसिल नहीं करना"):
+    # Check concrete cancellation of pending booking first ("nahi cancel nahi book mat karo").
+    if _EXPLICIT_BOOKING_REJECT_RE.search(text) or _EXPLICIT_BOOKING_REJECT_RE.search(norm):
+        return ConfirmationDecision(
+            category="NEGATIVE",
+            normalized_text=norm,
+            has_question_mark=has_q,
+            reason="explicit_booking_rejection",
+        )
+
     # Rejects pending RTO, or asks clarification safely for other pending actions when no replacement date/slot was supplied.
     if has_negated_cancel and extracted_slot is None and extracted_date is None:
         if pending_action == "rto":
@@ -383,6 +420,8 @@ def classify_confirmation_reply(
         )
 
     # Explicit uncertainty or deferral ("wait", "ruko", "maybe later", "अभी पक्का नहीं है", "நிச்சயமில்லை").
+    # Do NOT treat leading "Wait no, deliver tomorrow afternoon instead" as pure hesitation when
+    # a concrete non-uncertain replacement action/date/slot was provided!
     if (extracted_slot is None and extracted_date is None
             and re.search(r"\bbaad\s+mei?n?\s+(?:dekhna|dekhenge|sochenge|bataunga|bataungi)\b", norm)):
         return ConfirmationDecision(
@@ -390,7 +429,31 @@ def classify_confirmation_reply(
             reason="customer_postponed_decision",
         )
 
-    if _UNCERTAINTY_OR_WAIT_RE.search(text) or _UNCERTAINTY_OR_WAIT_RE.search(norm):
+    has_concrete_override = (
+        extracted_slot is not None
+        or extracted_date is not None
+        or has_prepaid
+        or has_addr_marker
+        or (has_explicit_rto and not has_negated_cancel)
+    )
+    has_leading_neg_no_uncert = bool(
+        re.match(r"^(?:no|nope|nahi|nahin|नहीं|இல்லை)\b", norm)
+        and not re.search(
+            r"\b(?:not\s+sure|unsure|maybe|confused|shayad|soch\s+ke|later)\b|शायद|निச்சயமில்லை",
+            norm,
+        )
+    )
+    if (
+        (
+            _TRUE_UNCERTAINTY_NO_OVERRIDE_RE.search(text)
+            or _TRUE_UNCERTAINTY_NO_OVERRIDE_RE.search(norm)
+            or (
+                (_UNCERTAINTY_OR_WAIT_RE.search(text) or _UNCERTAINTY_OR_WAIT_RE.search(norm))
+                and not has_concrete_override
+            )
+        )
+        and not has_leading_neg_no_uncert
+    ):
         return ConfirmationDecision(
             category="AMBIGUOUS",
             normalized_text=norm,

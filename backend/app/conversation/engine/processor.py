@@ -381,7 +381,9 @@ def process_turn(
     prop = ctx.current_proposal
     if stage == ConversationStage.AWAITING_CONFIRMATION and prop and prop.action_type == "reattempt":
         if interp.intent == "clarify_pending" and re.search(
-            r"\b(?:maybe|perhaps|decide|confirm|choose)\s+later\b", event.text, re.IGNORECASE
+            r"\b(?:(?:maybe|perhaps|decide|confirm|choose)\s+later|hold\s+on|let\s+me\s+(?:check|think|ask)|wait\b[^,।]{0,20}\b(?:check|think|hold))\b",
+            event.text,
+            re.IGNORECASE,
         ):
             ctx.deferred_proposal_version = prop.proposal_version
         if ctx.deferred_proposal_version == prop.proposal_version and interp.intent in {"confirm_pending", "clarify_pending"}:
@@ -445,6 +447,28 @@ def process_turn(
                     reason_codes=["missing_proposal_slots"],
                     decision_source="guardrail",
                 )
+
+        if not _brand_allows(brand_policy, prop.action_type):
+            apply_proposal_invalidation(ctx, reason="rejected")
+            next_st = authorize_transition(stage, ConversationStage.AWAITING_REPLY)
+            ctx.state_version += 1
+            return ConversationDecision(
+                next_stage=next_st,
+                legacy_state=to_legacy_state(next_st),
+                updated_context=ctx,
+                detected_intent="action_restricted",
+                confirmation_status="rejected",
+                response_text=templates.action_restricted_by_policy(
+                    lang,
+                    allow_reattempt=brand_policy.allow_reattempt,
+                    allow_address_update=brand_policy.allow_address_update,
+                    allow_prepaid=brand_policy.allow_prepaid,
+                    allow_rto=brand_policy.allow_rto,
+                ),
+                response_intent="action_restricted",
+                reason_codes=["brand_policy_restricted"],
+                decision_source="guardrail",
+            )
 
         prop.status = "confirmed"
         prop.confirmation_ref = event.confirmation_ref or event.event_id
@@ -578,7 +602,13 @@ def process_turn(
             legacy_state="awaiting_reply",
             updated_context=ctx,
             detected_intent="action_restricted",
-            response_text=templates.clarify_delivery(lang),
+            response_text=templates.action_restricted_by_policy(
+                lang,
+                allow_reattempt=brand_policy.allow_reattempt,
+                allow_address_update=brand_policy.allow_address_update,
+                allow_prepaid=brand_policy.allow_prepaid,
+                allow_rto=brand_policy.allow_rto,
+            ),
             response_intent="action_restricted",
             reason_codes=["brand_policy_restricted"],
             decision_source="guardrail",

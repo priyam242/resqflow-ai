@@ -371,6 +371,18 @@ export const api = {
   rejectCandidate: (id: number) =>
     requestJson(`/api/ops/patterns/candidates/${id}/reject`, { method: "POST" }),
 
+  deactivatePattern: (id: number) =>
+    requestJson<{ id: number; is_active: boolean; status: string }>(
+      `/api/ops/patterns/${id}/deactivate`,
+      { method: "POST" }
+    ),
+
+  activatePattern: (id: number) =>
+    requestJson<{ id: number; is_active: boolean; status: string }>(
+      `/api/ops/patterns/${id}/activate`,
+      { method: "POST" }
+    ),
+
   listBrands: () => requestJson<BrandPolicy[]>("/api/ops/brands"),
 
   saveBrand: (brand: string, body: Omit<BrandPolicy, "brand">) =>

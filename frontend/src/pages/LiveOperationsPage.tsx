@@ -146,7 +146,7 @@ export const LiveOperationsPage: React.FC<LiveOperationsPageProps> = ({
       </div>
 
       {/* Desktop 3-Panel Bounded Height Workspace */}
-      <div className="grid grid-cols-1 gap-3 lg:h-[calc(100vh-148px)] lg:min-h-[520px] lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-3 lg:h-[calc(100vh-228px)] lg:min-h-[460px] lg:grid-cols-12">
         <div
           className={`${
             mobilePane === "queue" ? "h-[calc(100vh-220px)] min-h-[420px]" : "hidden"

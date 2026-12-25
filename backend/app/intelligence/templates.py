@@ -497,3 +497,51 @@ def tms_temporary_handoff(lang: LanguageCode, *, uncertain_outcome: bool = False
             "ta": "கணினி சிக்கல் காரணமாக இந்த டெலிவரி புதுப்பிப்பை முடிக்க முடியவில்லை. உங்கள் கோரிக்கையை எங்கள் செயல்பாட்டுக் குழுவிற்கு அனுப்பியுள்ளேன்; அவர்கள் விரைவில் உதவுவார்கள்.",
         },
     )
+
+
+def action_restricted_by_policy(
+    lang: LanguageCode,
+    *,
+    allow_reattempt: bool = True,
+    allow_address_update: bool = True,
+    allow_prepaid: bool = True,
+    allow_rto: bool = True,
+) -> str:
+    """Return localized guidance listing only the brand-permitted recovery options."""
+    en_opts: list[str] = []
+    hi_opts: list[str] = []
+    hg_opts: list[str] = []
+    ta_opts: list[str] = []
+    if allow_reattempt:
+        en_opts.append("schedule a reattempt")
+        hi_opts.append("री-अटेम्प्ट शेड्यूल")
+        hg_opts.append("reattempt schedule")
+        ta_opts.append("மறுமுயற்சி நேரம்")
+    if allow_address_update:
+        en_opts.append("update your delivery address")
+        hi_opts.append("पता अपडेट")
+        hg_opts.append("address update")
+        ta_opts.append("முகவரி மாற்றம்")
+    if allow_prepaid:
+        en_opts.append("switch to online payment")
+        hi_opts.append("ऑनलाइन भुगतान")
+        hg_opts.append("online payment")
+        ta_opts.append("ஆன்லைன் கட்டணம்")
+    if allow_rto:
+        en_opts.append("confirm return/cancellation")
+        hi_opts.append("रिटर्न की पुष्टि")
+        hg_opts.append("return confirm")
+        ta_opts.append("திரும்ப அனுப்புதல்")
+
+    if not en_opts:
+        return human_handoff_requested(lang)
+
+    return _pick(
+        lang,
+        {
+            "en": f"That option is unavailable for this brand's delivery policy. You can still: {', '.join(en_opts)}, or reply 'agent' for human help.",
+            "hi": f"इस ब्रांड की नीति के अनुसार यह विकल्प उपलब्ध नहीं है। आप {', '.join(hi_opts)} कर सकते हैं, या सहायता के लिए 'agent' लिखें।",
+            "hinglish": f"Is brand policy ke according yeh option available nahi hai. Aap {', '.join(hg_opts)} kar sakte hain, ya help ke liye 'agent' likhein.",
+            "ta": f"இந்த பிராண்ட் கொள்கையின்படி இந்த விருப்பம் இல்லை. நீங்கள் {', '.join(ta_opts)} செய்யலாம் அல்லது உதவிக்கு 'agent' என பதிலளிக்கவும்.",
+        },
+    )

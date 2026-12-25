@@ -104,6 +104,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       ? `${((metrics.human_escalated_count / metrics.total_shipments) * 100).toFixed(1)}%`
       : "N/A";
 
+  const respondentActionRate =
+    metrics.customer_responded_count && metrics.customer_responded_count > 0
+      ? ((metrics.actioned_count / metrics.customer_responded_count) * 100).toFixed(1)
+      : null;
+
   return (
     <div className="space-y-5">
       {/* Honest Data Scope Notice */}
@@ -154,8 +159,10 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           unit={metrics.actioned_pct !== null ? `(${metrics.actioned_pct}%)` : undefined}
           subtitle={`R:${metrics.scheduled_reattempts_count ?? 0} · A:${
             metrics.address_updates_count ?? 0
-          } · P:${metrics.prepaid_conversions_count ?? 0}`}
-          tooltip="Shipments where customer confirmed reattempt, address update, or prepaid conversion. Not counted as physically delivered."
+          } · P:${metrics.prepaid_conversions_count ?? 0}${
+            respondentActionRate ? ` · ${respondentActionRate}% of replies` : ""
+          }`}
+          tooltip="Shipments where customer confirmed reattempt, address update, or prepaid conversion out of total ingested shipments (and share of responding customers). Not counted as physically delivered."
           icon={CheckCircle2}
           accentClass="text-emerald-600 dark:text-emerald-400"
         />
@@ -167,8 +174,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               : "N/A"
           }
           unit={metrics.median_time_to_resolve_minutes !== null ? "min" : undefined}
-          subtitle="Excludes no-reply timeouts"
-          tooltip="Median minutes from initial outreach to resolved conversation state."
+          subtitle="Resolved turns (excl. timeouts)"
+          tooltip="Median minutes from initial outreach to resolved state across resolved conversations (includes rapid automated eval runs; excludes unresponded timeouts)."
           icon={Clock}
           accentClass="text-indigo-600 dark:text-indigo-400"
         />
@@ -184,8 +191,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           title="Human Intervention"
           value={metrics.human_escalated_count}
           unit={humanRate !== "N/A" ? `(${humanRate})` : undefined}
-          subtitle="Assigned to Human Ops"
-          tooltip="Share of ingested shipments currently routed to Human Operations takeover or abuse escalation."
+          subtitle="Timeouts & ops takeovers"
+          tooltip="Conversations assigned to Human Operations from no-reply timeouts, abuse/escalation rules, or manual takeover (even before an operator sends a message)."
           icon={UserCog}
           accentClass="text-amber-600 dark:text-amber-400"
         />
@@ -269,7 +276,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               { label: "2. Customer Contacted", value: milestones.customer_contacted, note: "Initial outreach sent" },
               { label: "3. Customer Responded", value: milestones.customer_responded, note: "At least 1 customer reply" },
               { label: "4. Action Confirmed", value: milestones.recovery_action_confirmed, note: "Reattempt / Address / Prepaid" },
-              { label: "5. TMS Write Succeeded", value: milestones.tms_write_successful, note: "Idempotent sync/reconciled" },
+              { label: "5. TMS Write Succeeded", value: milestones.tms_write_successful, note: "Recovery/RTO syncs (excludes opt-outs)" },
               {
                 label: "6. Physical Delivery",
                 value: milestones.physical_delivery_confirmed ?? "N/A",

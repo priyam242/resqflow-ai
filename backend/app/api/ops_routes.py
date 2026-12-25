@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -25,6 +25,7 @@ from ..intelligence.pattern_kb import (
     build_cue_pattern_spec,
     normalize_pattern_text,
     reject_pattern_candidate,
+    set_approved_pattern_active,
 )
 from ..models.conversation import Conversation, Message
 from ..models.idempotency import TmsIdempotencyRecord
@@ -102,12 +103,28 @@ class CreatePatternRequest(BaseModel):
     approved_by: str = Field(default="ops_admin", min_length=1, max_length=128)
 
 
+AllowedBrandAction = Literal["reattempt", "address_update", "prepaid", "rto"]
+AllowedBrandLanguage = Literal["en", "hi", "hinglish", "ta"]
+AllowedBrandTone = Literal["helpful_concise", "formal_polite", "warm_empathetic", "formal"]
+
+
 class BrandConfigRequest(BaseModel):
-    tone: str = "helpful_concise"
-    allowed_actions: list[str] = Field(
-        default_factory=lambda: ["reattempt", "address_update", "prepaid", "rto"]
+    model_config = ConfigDict(extra="forbid")
+
+    tone: AllowedBrandTone = "helpful_concise"
+    allowed_actions: list[AllowedBrandAction] = Field(
+        default_factory=lambda: ["reattempt", "address_update", "prepaid", "rto"],
+        min_length=1,
     )
-    languages: list[str] = Field(default_factory=lambda: ["en", "hi", "hinglish", "ta"])
+    languages: list[AllowedBrandLanguage] = Field(
+        default_factory=lambda: ["en", "hi", "hinglish", "ta"],
+        min_length=1,
+    )
+
+    @field_validator("allowed_actions", "languages")
+    @classmethod
+    def _dedupe_preserve_order(cls, values: list[str]) -> list[str]:
+        return list(dict.fromkeys(values))
 
 
 def _resolve_tms_client(db: Session, conversation: Conversation) -> TmsClient | None:
@@ -868,9 +885,51 @@ async def bootstrap_live_sandbox(db: Session = Depends(get_db_session)) -> dict[
 
 @router.get("/patterns")
 def list_patterns(db: Session = Depends(get_db_session)) -> dict[str, Any]:
-    """List human-approved Gate 2 patterns and pending PatternCandidates."""
+    """List human-approved Gate 2 patterns and PatternCandidates with duplicate metadata."""
     approved = db.scalars(select(ApprovedPattern).order_by(ApprovedPattern.id.desc())).all()
     candidates = db.scalars(select(PatternCandidate).order_by(PatternCandidate.id.desc())).all()
+
+    first_pending_by_sig: dict[tuple[str, str, str, str], int] = {}
+    pending_counts_by_sig: dict[tuple[str, str, str, str], int] = {}
+    for c in sorted(candidates, key=lambda item: item.id):
+        if c.status != "pending_approval":
+            continue
+        sig = (
+            c.proposed_pattern,
+            c.language,
+            c.proposed_intent,
+            json.dumps(c.slots_json or {}, sort_keys=True),
+        )
+        first_pending_by_sig.setdefault(sig, c.id)
+        pending_counts_by_sig[sig] = pending_counts_by_sig.get(sig, 0) + 1
+
+    candidate_items: list[dict[str, Any]] = []
+    for c in candidates:
+        sig = (
+            c.proposed_pattern,
+            c.language,
+            c.proposed_intent,
+            json.dumps(c.slots_json or {}, sort_keys=True),
+        )
+        primary_id = first_pending_by_sig.get(sig) if c.status == "pending_approval" else None
+        duplicate_of_id = primary_id if (primary_id is not None and primary_id != c.id) else None
+        occurrence_count = pending_counts_by_sig.get(sig, 1) if c.status == "pending_approval" else 1
+        candidate_items.append(
+            {
+                "id": c.id,
+                "scrubbed_sample": c.scrubbed_sample,
+                "proposed_pattern": c.proposed_pattern,
+                "language": c.language,
+                "proposed_intent": c.proposed_intent,
+                "slots": c.slots_json,
+                "status": c.status,
+                "reviewed_by": c.reviewed_by,
+                "created_at": c.created_at.isoformat() if c.created_at else None,
+                "duplicate_of_id": duplicate_of_id,
+                "occurrence_count": occurrence_count,
+            }
+        )
+
     return {
         "approved": [
             {
@@ -882,22 +941,11 @@ def list_patterns(db: Session = Depends(get_db_session)) -> dict[str, Any]:
                 "approved_by": p.approved_by,
                 "usage_count": p.usage_count,
                 "is_active": p.is_active,
+                "created_at": p.created_at.isoformat() if p.created_at else None,
             }
             for p in approved
         ],
-        "candidates": [
-            {
-                "id": c.id,
-                "scrubbed_sample": c.scrubbed_sample,
-                "proposed_pattern": c.proposed_pattern,
-                "language": c.language,
-                "proposed_intent": c.proposed_intent,
-                "slots": c.slots_json,
-                "status": c.status,
-                "reviewed_by": c.reviewed_by,
-            }
-            for c in candidates
-        ],
+        "candidates": candidate_items,
         "available_cue_tags": sorted(MEANINGFUL_CUE_TAGS),
     }
 
@@ -925,12 +973,30 @@ def add_approved_pattern(
             detail=str(exc),
         ) from exc
 
+    norm_pattern = normalize_pattern_text(canonical)[:512]
+    spec_dict = spec.model_dump(mode="json")
+    existing = db.scalars(
+        select(ApprovedPattern).where(
+            ApprovedPattern.normalized_pattern == norm_pattern,
+            ApprovedPattern.language == body.language,
+            ApprovedPattern.intent == body.intent,
+            ApprovedPattern.is_active.is_(True),
+        )
+    ).all()
+    target_json = json.dumps(spec_dict, sort_keys=True)
+    for row in existing:
+        if json.dumps(row.slots_json or {}, sort_keys=True) == target_json:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"An active approved pattern (id={row.id}) already exists with identical cues and slots.",
+            )
+
     pat = ApprovedPattern(
         pattern_text=canonical[:512],
-        normalized_pattern=normalize_pattern_text(canonical)[:512],
+        normalized_pattern=norm_pattern,
         language=body.language,
         intent=body.intent,
-        slots_json=spec.model_dump(mode="json"),
+        slots_json=spec_dict,
         approved_by=body.approved_by.strip(),
         is_active=True,
     )
@@ -938,6 +1004,32 @@ def add_approved_pattern(
     db.commit()
     db.refresh(pat)
     return {"id": pat.id, "status": "approved", "pattern_text": pat.pattern_text}
+
+
+@router.post("/patterns/{pattern_id}/deactivate")
+def deactivate_approved_pattern(
+    pattern_id: int,
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Deactivate an approved Gate 2 pattern without deleting audit history."""
+    try:
+        pat = set_approved_pattern_active(db, pattern_id=pattern_id, is_active=False)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return {"id": pat.id, "is_active": pat.is_active, "status": "deactivated"}
+
+
+@router.post("/patterns/{pattern_id}/activate")
+def activate_approved_pattern(
+    pattern_id: int,
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Re-activate a previously deactivated Gate 2 pattern."""
+    try:
+        pat = set_approved_pattern_active(db, pattern_id=pattern_id, is_active=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return {"id": pat.id, "is_active": pat.is_active, "status": "active"}
 
 
 @router.post("/patterns/candidates/{candidate_id}/approve")
@@ -998,20 +1090,29 @@ def upsert_brand_config(
     body: BrandConfigRequest,
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """Create or update BrandConfig policy."""
-    cfg = db.scalar(select(BrandConfig).where(BrandConfig.brand == brand))
+    """Create or update BrandConfig policy with case-insensitive brand matching."""
+    cleaned_brand = brand.strip()
+    if not cleaned_brand:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Brand name must not be blank.",
+        )
+    cfg = db.scalar(
+        select(BrandConfig).where(func.lower(BrandConfig.brand) == cleaned_brand.lower())
+    )
     if cfg is None:
         cfg = BrandConfig(
-            brand=brand,
+            brand=cleaned_brand,
             tone=body.tone,
-            allowed_actions_json=body.allowed_actions,
-            languages_json=body.languages,
+            allowed_actions_json=list(body.allowed_actions),
+            languages_json=list(body.languages),
         )
         db.add(cfg)
     else:
+        cfg.brand = cleaned_brand
         cfg.tone = body.tone
-        cfg.allowed_actions_json = body.allowed_actions
-        cfg.languages_json = body.languages
+        cfg.allowed_actions_json = list(body.allowed_actions)
+        cfg.languages_json = list(body.languages)
     db.commit()
     return {
         "brand": cfg.brand,

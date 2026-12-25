@@ -77,7 +77,7 @@ _COMM_NOUN_FRAG = (
 _MOD_TOKENS = r"(?:(?!(?:not|never|don't|dont|wrong)\b)[A-Za-z0-9\u0900-\u097F\u0B80-\u0BFF']+\s+){0,3}"
 _OPT_OUT_COMM_RE = re.compile(
     r"(?:"
-    r"\b(?:unsubscribe(?:\s+(?:me|us))?|opt[\s-]*(?:me|us)?[\s-]*out)\b|"
+    r"\b(?:unsubscrib?e|unsubcribe)(?:\s+(?:me|us))?|\bopt[\s-]*(?:me|us)?[\s-]*out\b|"
     rf"\b(?:stop|cease|quit|mute|block|halt)\s+(?:(?:sending|messaging|texting|contacting|calling|notifying|updating|bothering)\s+)?(?:(?:me|us)\s+)?{_MOD_TOKENS}{_COMM_NOUN_FRAG}\b|"
     r"\b(?:stop|cease|quit)\s+(?:contacting|messaging|texting|calling|notifying|updating|bothering)\s+(?:me|us|(?:my|this)\s+(?:number|phone|whatsapp))\b|"
     rf"\b(?:stop|cease|quit)\s+sending(?:\s+(?:me|us))?(?:\s+(?:all|any|more|the|your|future|further|automated|these|those)){{0,3}}(?:\s+{_COMM_NOUN_FRAG})?(?=\s*$|[,.!?;])|"

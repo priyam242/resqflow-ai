@@ -302,6 +302,7 @@ export interface ApprovedPatternItem {
   approved_by: string;
   usage_count: number;
   is_active: boolean;
+  created_at?: string | null;
 }
 
 export interface PatternCandidateItem {
@@ -313,6 +314,9 @@ export interface PatternCandidateItem {
   slots: Record<string, unknown> | null;
   status: string;
   reviewed_by: string | null;
+  created_at?: string | null;
+  duplicate_of_id?: number | null;
+  occurrence_count?: number;
 }
 
 export interface PatternListResponse {

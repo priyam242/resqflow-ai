@@ -79,7 +79,8 @@ _META_STOP_OR_NEGATED_ACTION_RE = re.compile(
 )
 
 _POSITIVE_OBJECT_RTO_RE = re.compile(
-    r"\b(?:cancel|return)\s+(?:this\s+|the\s+|my\s+)?(?:order|parcel|shipment|package|delivery|item|product)(?:\s+back)?\b",
+    r"\b(?:(?:c|k)ancel|return)\s+(?:this\s+|the\s+|my\s+)?(?:order|parcel|shipment|package|delivery|item|product)(?:\s+back)?\b"
+    r"|\b(?:order|parcel|shipment)\s+(?:c|k)ancel\b.{0,24}\breturn\b",
     re.IGNORECASE,
 )
 
@@ -105,7 +106,7 @@ _AMBIGUOUS_DELIVERY_RE = re.compile(
 
 _EXPLICIT_RTO_VERB_RE = re.compile(
     r"(?:"
-    r"\b(?:cancel|return|rto|wapas|never\s+ordered|didn't\s+order|did\s+not\s+order|not\s+ordered)\b|"
+    r"\b(?:(?:c|k)ancel|return|rto|wapas|never\s+ordered|didn't\s+order|did\s+not\s+order|not\s+ordered)\b|"
     r"(?<!kal\s)(?<!aaj\s)(?<!parso\s)(?<!today\s)(?<!tomorrow\s)\b(?:mujhe\s+)?delivery\s+nahi\s+chahiye\b|"
     r"ऑर्डर नहीं किया|वापस|रद्द|कैंसल|नहीं\s+चाहिए|नहीं\s+लेना|ஆர்டர் செய்யவில்லை|திருப்பி|ரத்து"
     r")",
@@ -207,6 +208,7 @@ _RTO_PHRASES = (
     "वापस भेज",
     "कैंसल कर दो",
     "कैंसल",
+    "वापस करना",
     "रद्द करके वापस",
     "रद्द कर दें",
     "ஆர்டர் செய்யவில்லை",
@@ -566,7 +568,7 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
     slot_spans: list[tuple[int, int, SlotType]] = []
     for slot_name, slot_rx in (
         ("morning", re.compile(r"\b(?:morning|mrng|morn|subah|subhe|subha|subh|savere|svere)\b|सुबह|सवेरे|காலை", re.IGNORECASE)),
-        ("afternoon", re.compile(r"\b(?:afternoon|aftrnoon|aftrnon|dopahar|dopaher|dopher|dophar|dophr|noon|midday)\b|दोपहर|मध्याह्न|மதியம்|நண்பகல்", re.IGNORECASE)),
+        ("afternoon", re.compile(r"\b(?:afternoon|afternon|aftrnoon|aftrnon|dopahar|dopaher|dopher|dophar|dophr|noon|midday)\b|दोपहर|मध्याह्न|மதியம்|நண்பகல்", re.IGNORECASE)),
         (
             "evening",
             re.compile(
@@ -922,8 +924,14 @@ def _extract_structured_address(text: str, default_city: str | None) -> dict[str
         working = (working[: before_lm.start()] + working[before_lm.end() :]).strip(" ,.-।")
 
     line1 = re.sub(r"\s{2,}", " ", working).strip(" ,.-।")
+    if re.fullmatch(
+        r"(?:address\s+change|change\s+address|update\s+address|new\s+address|naya\s+address|naya\s+pata|pata\s+change|address|முகவரி\s*மாற்றம்|முகவரி|पता\s*बदल(?:ना\s*है|ें)?|नया\s*पता)",
+        line1,
+        re.IGNORECASE,
+    ):
+        line1 = ""
     return {
-        "line1": line1 or text.strip(),
+        "line1": line1,
         "landmark": landmark,
         "city": (default_city or "").strip(),
         "pincode": pincode,
@@ -999,7 +1007,8 @@ def run_rules_engine(
     )
     has_negated_prepaid = bool(
         re.search(
-            r"\b(?:do\s+not|don't|dont|not|no|stop)\b(?:\s+\w+){0,5}\s+\b(?:pay\s+online|online\s+pay\w*|prepaid|payment\s+link|upi)\b"
+            r"\b(?:do\s+not|don't|dont|not|stop)\b(?:\s+\w+){0,5}\s+\b(?:pay\s+online|online\s+pay\w*|prepaid|payment\s+link|upi)\b"
+            r"|\bno\b(?:\s+(?!send\b|give\b|share\b|bhej\w*\b|switch\b)\w+){0,5}\s+\b(?:pay\s+online|online\s+pay\w*|prepaid|payment\s+link|upi)\b"
             r"|\b(?:prepaid|online\s*pay\w*|payment|upi)\b[^,।;.]{0,30}\b(?:nahi|nahin|mat|not)\b"
             r"|\b(?:no|not|nahi|nahin|mat)\s+(?:prepaid|online\s+pay\w*|payment|upi)\b"
             r"|(?:प्रीपेड|ऑनलाइन\s*(?:पे|पेमेंट|भुगतान)|पेमेंट\s*लिंक)[^,।;.]{0,20}(?:नहीं|मत)"
@@ -1254,6 +1263,17 @@ def run_rules_engine(
         saved_slot = pending_payload.get("slot")
         return _build_reattempt_match(req_date, saved_slot, date_explicit=True)
 
+    if has_prepaid and (req_date is not None or slot is not None) and not re.search(
+        r"\b(?:instead|rather|actually|nahi|cancel|switch)\b|बल्कि|नहीं",
+        lower,
+    ):
+        return RuleMatch(intent="clarify")
+
+    if has_rto and (req_date is not None or slot is not None) and (
+        "?" in text or "या" in text or bool(re.search(r"\b(?:or|ya)\b", lower))
+    ) and not re.search(r"\b(?:instead|rather|actually)\b", lower):
+        return RuleMatch(intent="clarify")
+
     if has_rto:
         return RuleMatch(intent="rto", payload={"reason": "customer_requested_return"})
 
@@ -1266,6 +1286,8 @@ def run_rules_engine(
         and (bool(_PINCODE_TOKEN_RE.search(text)) or ("," in text and bool(re.search(r"\d", text))))
     ):
         addr = _extract_structured_address(text, default_city)
+        if not addr["line1"] and not addr["landmark"]:
+            return RuleMatch(intent="request_new_address")
         return RuleMatch(intent="address_update", payload=addr)
 
     if req_date is not None or slot is not None or time_info.is_ambiguous_hour:

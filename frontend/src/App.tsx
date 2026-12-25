@@ -1009,6 +1009,34 @@ export default function App() {
     }
   };
 
+  const handleTogglePatternActive = async (id: number, nextActive: boolean) => {
+    if (demoMode) {
+      setPatterns((prev) => ({
+        ...prev,
+        approved: prev.approved.map((p) => (p.id === id ? { ...p, is_active: nextActive } : p)),
+      }));
+      setBanner(
+        `Demo Mode: Pattern ${nextActive ? "reactivated" : "deactivated"} in local browser state only.`
+      );
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      if (nextActive) {
+        await api.activatePattern(id);
+      } else {
+        await api.deactivatePattern(id);
+      }
+      setPatterns(await api.listPatterns());
+      setBanner(`Gate 2 pattern ${nextActive ? "reactivated" : "deactivated"}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to update pattern state.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSaveBrand = async (brand: string, body: Omit<BrandPolicy, "brand">) => {
     if (demoMode) {
       setBrands((prev) => {
@@ -1232,6 +1260,7 @@ export default function App() {
           onApproveCandidate={handleApproveCandidate}
           onRejectCandidate={handleRejectCandidate}
           onCreatePattern={handleCreatePattern}
+          onTogglePatternActive={handleTogglePatternActive}
         />
       )}
 

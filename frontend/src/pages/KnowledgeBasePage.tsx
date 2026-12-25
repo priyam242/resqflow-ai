@@ -1,7 +1,12 @@
 import React, { useState } from "react";
-import { BookOpenCheck, Check, Plus, ShieldCheck, X } from "lucide-react";
+import { BookOpenCheck, Check, Plus, Power, ShieldCheck, X } from "lucide-react";
 import type { PatternListResponse } from "../types";
-import { formatCueLabel, formatLanguageLabel, getStatusMeta } from "../utils/labels";
+import {
+  formatCueLabel,
+  formatIstTimestamp,
+  formatLanguageLabel,
+  getStatusMeta,
+} from "../utils/labels";
 import { Badge } from "../components/ui/Badge";
 import { ConfirmModal } from "../components/ui/ConfirmModal";
 
@@ -19,6 +24,35 @@ interface KnowledgeBasePageProps {
     slot?: "morning" | "afternoon" | "evening";
     rto_reason?: string;
   }) => Promise<void>;
+  onTogglePatternActive?: (id: number, nextActive: boolean) => Promise<void>;
+}
+
+const RTO_REASON_OPTIONS = [
+  { value: "customer_requested_return", label: "Customer Requested Return" },
+  { value: "refused_delivery", label: "Refused Delivery" },
+  { value: "not_ordered", label: "Not Ordered" },
+  { value: "price_or_payment_issue", label: "Price or Payment Issue" },
+  { value: "other", label: "Other" },
+] as const;
+
+function renderPatternSlotDetails(
+  intent: string,
+  slots: Record<string, unknown> | null | undefined
+): string[] {
+  if (!slots) return [];
+  const parts: string[] = [];
+  if (intent === "reattempt") {
+    if (typeof slots.day_offset === "number") {
+      parts.push(`Relative Day: +${slots.day_offset}d`);
+    }
+    if (typeof slots.slot === "string" && slots.slot.trim() !== "") {
+      parts.push(`Slot: ${slots.slot}`);
+    }
+  }
+  if (intent === "rto" && typeof slots.rto_reason === "string" && slots.rto_reason.trim() !== "") {
+    parts.push(`RTO Reason: ${slots.rto_reason.replace(/_/g, " ")}`);
+  }
+  return parts;
 }
 
 export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
@@ -28,6 +62,7 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
   onApproveCandidate,
   onRejectCandidate,
   onCreatePattern,
+  onTogglePatternActive,
 }) => {
   const cueChoices = patterns.available_cue_tags || defaultCueTags;
   const [primaryCue, setPrimaryCue] = useState("ask_dispatch");
@@ -46,6 +81,7 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
 
   const pendingQueue = patterns.candidates.filter((c) => c.status === "pending_approval");
   const rejectedQueue = patterns.candidates.filter((c) => c.status === "rejected");
+  const activeApprovedCount = patterns.approved.filter((p) => p.is_active).length;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -89,7 +125,9 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
         </div>
         <div className="flex items-center gap-2">
           <Badge tone="amber">{pendingQueue.length} Pending Review</Badge>
-          <Badge tone="emerald">{patterns.approved.length} Approved Active</Badge>
+          <Badge tone="emerald">
+            {activeApprovedCount} Active ({patterns.approved.length} Total)
+          </Badge>
         </div>
       </div>
 
@@ -111,6 +149,7 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
             ) : (
               pendingQueue.map((cand) => {
                 const cues = parseCueSignature(cand.proposed_pattern);
+                const slotParts = renderPatternSlotDetails(cand.proposed_intent, cand.slots);
                 return (
                   <div
                     key={cand.id}
@@ -120,8 +159,18 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge tone="indigo">{formatLanguageLabel(cand.language)}</Badge>
                         <Badge tone="emerald">{cand.proposed_intent.replace(/_/g, " ")}</Badge>
+                        {cand.duplicate_of_id ? (
+                          <Badge tone="slate">Duplicate of #{cand.duplicate_of_id}</Badge>
+                        ) : null}
                       </div>
-                      <Badge tone="amber">Pending Approval</Badge>
+                      <div className="flex items-center gap-1.5">
+                        {cand.created_at ? (
+                          <span className="text-[10px] text-slate-400">
+                            {formatIstTimestamp(cand.created_at)}
+                          </span>
+                        ) : null}
+                        <Badge tone="amber">Pending Approval</Badge>
+                      </div>
                     </div>
 
                     <div className="mt-2.5 flex flex-wrap gap-1.5">
@@ -137,16 +186,13 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
                       ))}
                     </div>
 
-                    {cand.slots && Object.keys(cand.slots).length > 0 && (
-                      <div className="mt-2 text-[11px] text-slate-600 dark:text-slate-300">
-                        {cand.slots.day_offset !== undefined && (
-                          <span>Relative Day: +{String(cand.slots.day_offset)}d · </span>
-                        )}
-                        {cand.slots.slot !== undefined && (
-                          <span>Slot: {String(cand.slots.slot)}</span>
-                        )}
-                      </div>
-                    )}
+                    <div className="mt-2 text-[11px] text-slate-600 dark:text-slate-300">
+                      {slotParts.length > 0 ? (
+                        <span>{slotParts.join(" · ")}</span>
+                      ) : (
+                        <span className="text-slate-400">Schedule slots: Not applicable</span>
+                      )}
+                    </div>
 
                     <div className="mt-3 flex items-center justify-end gap-2">
                       <button
@@ -328,12 +374,17 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
                     RTO Reason Code
                   </label>
-                  <input
-                    type="text"
+                  <select
                     value={rtoReason}
                     onChange={(e) => setRtoReason(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                  />
+                  >
+                    {RTO_REASON_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label} ({opt.value})
+                      </option>
+                    ))}
+                  </select>
                 </div>
               )}
 
@@ -352,7 +403,7 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
 
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Approved Active Knowledge Base ({patterns.approved.length})
+              Approved Knowledge Base ({activeApprovedCount} active / {patterns.approved.length} total)
             </h2>
             <div className="mt-3 space-y-2">
               {patterns.approved.length === 0 ? (
@@ -363,6 +414,7 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
                 patterns.approved.map((pat) => {
                   const statusMeta = getStatusMeta(pat.is_active ? "succeeded" : "rejected");
                   const cues = parseCueSignature(pat.pattern_text);
+                  const slotParts = renderPatternSlotDetails(pat.intent, pat.slots);
                   return (
                     <div
                       key={pat.id}
@@ -372,10 +424,26 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge tone="indigo">{formatLanguageLabel(pat.language)}</Badge>
                           <Badge tone="emerald">{pat.intent.replace(/_/g, " ")}</Badge>
+                          <Badge tone={pat.is_active ? "emerald" : "slate"}>
+                            {pat.is_active ? "Active" : "Inactive"}
+                          </Badge>
                         </div>
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Used {pat.usage_count}x · {statusMeta.label}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Used {pat.usage_count}x · {statusMeta.label}
+                          </span>
+                          {onTogglePatternActive && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void onTogglePatternActive(pat.id, !pat.is_active)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                              <Power className="h-3 w-3" />
+                              <span>{pat.is_active ? "Deactivate" : "Reactivate"}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {cues.map((c) => (
@@ -387,6 +455,11 @@ export const KnowledgeBasePage: React.FC<KnowledgeBasePageProps> = ({
                           </span>
                         ))}
                       </div>
+                      {slotParts.length > 0 && (
+                        <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          {slotParts.join(" · ")}
+                        </div>
+                      )}
                     </div>
                   );
                 })

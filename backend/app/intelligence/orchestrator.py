@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
@@ -131,9 +131,12 @@ class ConversationOrchestrator:
         return reply
 
     def _get_brand_config(self, brand: str | None) -> BrandConfig | None:
-        if not brand:
+        cleaned = (brand or "").strip()
+        if not cleaned:
             return None
-        return self.db.scalar(select(BrandConfig).where(BrandConfig.brand == brand))
+        return self.db.scalar(
+            select(BrandConfig).where(func.lower(BrandConfig.brand) == cleaned.lower())
+        )
 
     def _save_message(
         self,
