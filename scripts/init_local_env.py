@@ -40,8 +40,14 @@ def main() -> int:
         return 1
 
     print("Initializing local development .env from .env.example (secrets will not be echoed).")
-    ops_user = input("OPS_USERNAME [ops-admin]: ").strip() or "ops-admin"
-    ops_pass = getpass.getpass("OPS_PASSWORD (>= 8 chars, hidden; leave blank to generate random): ").strip()
+    try:
+        ops_user = input("OPS_USERNAME [ops-admin]: ").strip() or "ops-admin"
+    except EOFError:
+        ops_user = "ops-admin"
+    try:
+        ops_pass = getpass.getpass("OPS_PASSWORD (>= 8 chars, hidden; leave blank to generate random): ").strip()
+    except EOFError:
+        ops_pass = ""
     if not ops_pass:
         ops_pass = secrets.token_urlsafe(12)
         print("Generated random local OPS_PASSWORD and saved directly into .env (not printed).")

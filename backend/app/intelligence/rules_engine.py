@@ -29,10 +29,11 @@ _DELIVERY_NEGATION_RE = re.compile(
     r"\b(?:(?:not\s+at\s+home|not\s+available|available\s+nahi)\s+(?:today|tomorrow|kal|aaj|rah\w+|hoon|hu|hun|on\s+\w+)|(?:ghar\s+(?:pe|par)\s+nahi)\s+(?:rah\w+|hoon|hu|hun|mil\w+)|nahi\s+(?:rah\w+|mil\w+|aa\s+paunga))\b|"
     r"\b(?:today|tomorrow|aaj|kal|parso|morning|afternoon|evening|subah|dopahar|shaam|sham)\b[^,।;.]{0,24}\b(?:mat|na\s+(?:bhej|aana|deliver)|nahi\s+(?:bhej|aana|deliver|karna|rah\w+|mil\w+|hoon|hu|hun)|not)\b|"
     r"\b(?:today|tomorrow|aaj|kal|parso|morning|afternoon|evening|subah|dopahar|shaam|sham)\b(?:\s+(?:ko|mein|me))?\s+\b(?:mat|nahi|nahin|not)\b(?=\s*$|[,.!।?])|"
-    r"\b(?:mat|nahi|nahin|na)\s+(?:bhej\w*|deliver\w*|aana|aao|rakhna|bhejiye)\b|"
-    r"(?<!cancel\s)(?<!return\s)(?<!pay\s)(?<!prepaid\s)(?<!payment\s)(?<!address\s)(?<!pata\s)(?<!baat\s)\b(?:mat|nahi|nahin|na)\s+(?:karna|kardo)\b|"
-    r"\b(?:bhej\w*|deliver\w*|delivery|aana)\s+(?:mat|nahi|nahin)\b|"
-    r"(?:मत\s*(?:भेज\w*|आना|आइए|दीजिए)|(?<!रद्द\s)(?<!कैंसिल\s)(?<!कैंसल\s)(?<!वापस\s)मत\s*(?:करना|करो)|(?:भेज\w*|डिलीवरी|आना)\s*मत)|"
+    r"\b(?:mat|nahi|nahin|na)\s+(?:deliver\w*|aana|aao|rakhna|bhejiye)\b|"
+    r"(?<!cancel\s)(?<!return\s)(?<!pay\s)(?<!prepaid\s)(?<!payment\s)(?<!address\s)(?<!pata\s)(?<!baat\s)(?<!band\s)\b(?:mat|nahi|nahin|na)\s+(?:karna|kardo)\b|"
+    r"(?<!prepaid\s)(?<!link\s)(?<!payment\s)(?<!address\s)\b(?:mat|nahi|nahin|na)\s+(?:bhej\w*)\b|"
+    r"(?<!prepaid\s)(?<!link\s)(?<!payment\s)\b(?:bhej\w*|deliver\w*|delivery|aana)\s+(?:mat|nahi|nahin)\b|"
+    r"(?:मत\s*(?:भेज\w*|आना|आइए|दीजिए)|(?<!रद्द\s)(?<!कैंसिल\s)(?<!कैंसल\s)(?<!वापस\s)(?<!बंद\s)मत\s*(?:करना|करो)|(?:भेज\w*|डिलीवरी|आना)\s*मत)|"
     r"(?:आज|कल|परसों|सुबह|दोपहर|शाम)[^,।;.]{0,24}(?:मत|नहीं\s*(?:भेज\w*|आना|चाहिए|रहूँगा|रहूंगा|मिलूँगा))|"
     r"(?:घर पर नहीं|उपलब्ध नहीं|வீட்டில் இல்லை|இருக்க மாட்டேன்)|"
     r"(?:அனுப்பாதீர்கள்|வராதீர்கள்|பண்ணாதீர்கள்|அனுப்ப\s*வேண்டாம்)"
@@ -59,7 +60,7 @@ _CONTRASTIVE_SLOT_CORRECTION_RE = re.compile(
 
 _NEGATED_CANCEL_RE = re.compile(
     r"(?:"
-    r"\b(?:don't|dont|do\s+not|not|never|no|stop(?:\s+the)?)\b(?:\s+\w+){0,3}\s+\b(?:cancel|cancellation|return|rto|send\s+back)\b|"
+    r"\b(?:don't|dont|do\s+not|not|never|no|won't|wont|cannot|can't|cant|refuse|refusing|decline|declining|reject|rejecting|avoid|avoiding|stop(?:\s+the)?)\b(?:\s+\w+){0,6}\s+\b(?:cancel|cancellation|return|rto|send\s+back)\b|"
     r"\b(?:cancel|cancellation|return|rto|wapas)\b(?:\s+(?:it|order|karna|karni|karne))?\s+\b(?:nahi\s+kar\w*|nahi(?!\s+chahiye)|nahin|mat|not)\b|"
     r"(?:कैंसिल|कैंसल|रद्द|वापस)(?:\s+(?:करना|करने|बिल्कुल|एकदम|प्लीज|ज़रा|जरा|भी|तो))*\s*(?:नहीं\s*(?:करना|कर\s*दें|चाहिए)?|मत|करने\s+के\s+लिए\s+नहीं)|"
     r"(?:ரத்து|திருப்பி)\s*(?:செய்ய\s*)?(?:வேண்டாம்|இல்லை)"
@@ -69,9 +70,16 @@ _NEGATED_CANCEL_RE = re.compile(
 
 _META_STOP_OR_NEGATED_ACTION_RE = re.compile(
     r"(?:"
-    r"\b(?:stop|don't|dont|do\s+not|never|no\s+need\s+to)\b(?:\s+\w+){0,4}\s+\b(?:changing|change|modifying|modify|updating|update|cancelling|canceling|cancellation|wrong\s+address|delivery\s+date|date|pay\s+online|prepaid|talking|talk|speak|agent|human)\b|"
+    r"\b(?:stop|don't|dont|do\s+not|never|no\s+need\s+to)\b(?:\s+\w+){0,4}\s+\b(?:changing|change|modifying|modify|updating|update|cancelling|canceling|cancellation|wrong\s+address|delivery\s+date|date|pay\s+online|prepaid|talking|talk|speak|agent|human|opt[\s-]*out|unsubscribe|sending\s+notifications|block\s+(?:my\s+)?messages)\b|"
+    r"\b(?:still\s+want|keep\s+sending)\b(?:\s+\w+){0,4}\s+\b(?:delivery\s+updates|updates|messages)\b|"
+    r"\b(?:messages?|msg|updates?|alerts?|whatsapp\s+updates?|मैसेज|अपडेट)\s+(?:band|बंद|roko|रोको)\s+(?:mat|मत)|"
     r"\b(?:delivery\s+date|date)\s+(?:change\s+)?(?:mat|nahi)\b"
     r")",
+    re.IGNORECASE,
+)
+
+_POSITIVE_OBJECT_RTO_RE = re.compile(
+    r"\b(?:cancel|return)\s+(?:this\s+|the\s+|my\s+)?(?:order|parcel|shipment|package|delivery|item|product)(?:\s+back)?\b",
     re.IGNORECASE,
 )
 
@@ -241,6 +249,7 @@ _ADDRESS_MARKERS = (
     "நகர்",
     "தெரு",
     "house no",
+    "house ",
     "flat",
     "plot",
     "sector",
@@ -959,7 +968,19 @@ def run_rules_engine(
     req_date, explicit_invalid_day, invalid_calendar_date, is_contrast_date_ext, is_alt_dates = _extract_date_resolution(text, reference_today)
     has_contrastive_day = bool(_CONTRASTIVE_DAY_CORRECTION_RE.search(text)) or is_contrast_date_ext
     has_contrastive_slot = bool(_CONTRASTIVE_SLOT_CORRECTION_RE.search(text)) or time_info.is_contrastive_correction
-    has_negated_delivery = bool(_DELIVERY_NEGATION_RE.search(text)) and not has_contrastive_day and not has_contrastive_slot
+    # Check clause-level delivery negation: if multi-clause ends with an un-negated date/slot clause
+    # while earlier clauses only negated cancel/prepaid/address/agent/opt-out/other-day, do not block!
+    clauses = [c.strip() for c in re.split(r"[,;।]+|\.(?!\d)|\b(?:but|however|instead|lekin|magar)\b|लेकिन|मगर", text, flags=re.IGNORECASE) if c and c.strip()]
+    if len(clauses) >= 2 and (req_date is not None or slot is not None):
+        last_clause = clauses[-1]
+        last_d, _, _, _, _ = _extract_date_resolution(last_clause, reference_today)
+        last_t = extract_time_and_slot(last_clause)
+        if (last_d is not None or last_t.slot is not None) and not _DELIVERY_NEGATION_RE.search(last_clause):
+            has_negated_delivery = False
+        else:
+            has_negated_delivery = bool(_DELIVERY_NEGATION_RE.search(text)) and not has_contrastive_day and not has_contrastive_slot
+    else:
+        has_negated_delivery = bool(_DELIVERY_NEGATION_RE.search(text)) and not has_contrastive_day and not has_contrastive_slot
     has_ambiguity = bool(_AMBIGUOUS_DELIVERY_RE.search(text)) or is_alt_dates
     if time_info.is_alternative_choice:
         return RuleMatch(intent="clarify")
@@ -972,16 +993,17 @@ def run_rules_engine(
         and (not (has_contrastive_day and not has_explicit_rto))
         and (
             any(phrase in lower or phrase in text for phrase in _RTO_PHRASES)
+            or bool(_POSITIVE_OBJECT_RTO_RE.search(text))
             or bool(_OBJECT_SHIPMENT_REFUSAL_RE.search(text))
         )
     )
     has_negated_prepaid = bool(
         re.search(
             r"\b(?:do\s+not|don't|dont|not|no|stop)\b(?:\s+\w+){0,5}\s+\b(?:pay\s+online|online\s+pay\w*|prepaid|payment\s+link|upi)\b"
-            r"|\b(?:prepaid|online\s*pay\w*|payment|upi)\b[^,।;.]{0,16}\b(?:nahi|nahin|mat|not)\b"
+            r"|\b(?:prepaid|online\s*pay\w*|payment|upi)\b[^,।;.]{0,30}\b(?:nahi|nahin|mat|not)\b"
             r"|\b(?:no|not|nahi|nahin|mat)\s+(?:prepaid|online\s+pay\w*|payment|upi)\b"
             r"|(?:प्रीपेड|ऑनलाइन\s*(?:पे|पेमेंट|भुगतान)|पेमेंट\s*लिंक)[^,।;.]{0,20}(?:नहीं|मत)"
-            r"|(?:ஆன்லைன|பணம்)[^,।;.]{0,16}வேண்டாம்",
+            r"|(?:ஆன்லைன|பணம்)[^,।;.]{0,30}(?:வேண்டாம்|விருப்பமில்லை)",
             lower,
         )
     )

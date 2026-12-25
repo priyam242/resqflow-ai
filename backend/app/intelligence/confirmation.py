@@ -210,11 +210,12 @@ _CONTRASTIVE_RE = re.compile(
 
 _HUMAN_REQUEST_RE = re.compile(
     r"(?:"
-    r"\b(?:talk|speak|chat|connect(?:\s+me)?|transfer(?:\s+me)?|forward|hand\s*(?:me\s+)?over|escalate|put\s+me\s+through)\s+(?:to|with)\s+(?:a\s+|an\s+|the\s+|some\s+|any\s+|live\s+|real\s+)?(?:human(?:\s+agent|\s+person)?|agent|real\s+person|person|representative|executive|supervisor|manager|support|customer\s+care|someone|somebody)\b|"
-    r"\b(?:human\s+(?:agent|help|support|supervisor|representative|executive)|live\s+(?:agent|person|human|support)|real\s+(?:person|human)|customer\s+(?:care|service|support)|agent\s+please|connect\s+(?:to\s+)?(?:human|agent|support))\b|"
-    r"\b(?:(?:agent|operator|customer\s+care|support|(?:kisi\s+)?(?:insaan|insan|aadmi|admi)|human)\s+se\s+(?:baat|bat|connect)|(?:kisi\s+)?(?:insaan|insan|aadmi|admi)\s+se\s+(?:connect|baat|bat)(?:\s+kar\w*)?|(?:human|agent|insaan|insan|aadmi|admi)\s+(?:ko\s+)?connect\s+kar\w*|(?:agent|human|customer\s+care)\s+(?:chahiye|bulao|connect\s+kar\w*))\b|"
-    r"कस्टमर\s*केयर|एजेंट\s*(?:से\s*बात|से\s*कनेक्ट|चाहिए)|(?:किसी\s+)?(?:इंसान|आदमी|व्यक्ति)\s*(?:से\s*(?:बात|कनेक्ट)|को\s*जोड़)|मानव\s*(?:सहायता|एजेंट)|सुपरवाइजर|"
-    r"மனித\s*(?:உதவி|ஏஜென்ட்)|ஏஜென்[ட்].*?(?:பேச|$)|ஏஜென்ட(?:ிடம்|ுடன்)?\s*பேச|கஸ்டமர்\s*கேர்|நபரிடம்\s*பேச|மனிதரிடம்\s*பேச"
+    r"\b(?:talk|speak|chat|connect(?:\s+me)?|transfer(?:\s+me)?|forward|hand\s*(?:me\s+)?over|escalate|put\s+me\s+(?:through|in\s+touch))\s+(?:to|with)\s+(?:a\s+|an\s+|the\s+|your\s+|some\s+|any\s+|live\s+|real\s+|actual\s+)?(?:human(?:\s+agent|\s+person)?|agent|real\s+person|actual\s+person|person|representative|executive|supervisor|manager|support(?:\s+team|\s+executive)?|customer\s+(?:care|support|service)(?:\s+team)?|someone|somebody)\b|"
+    r"\b(?:someone|anybody|person|agent|representative)\s+(?:from\s+(?:your\s+)?)?(?:team|support)\s+(?:can\s+)?(?:help|assist|talk|speak|call|connect)\b|"
+    r"\b(?:human\s+(?:agent|help|support|supervisor|representative|executive)|live\s+(?:agent|person|human|support)|real\s+(?:person|human)|actual\s+person|customer\s+(?:care|service|support)|support\s+(?:team|executive)|agent\s+please|connect\s+(?:to\s+)?(?:human|agent|support))\b|"
+    r"\b(?:(?:agent|operator|customer\s+(?:care|support|service)|support(?:\s+team|\s+executive|\s+karmi)?|representative|(?:kisi\s+)?(?:asli\s+)?(?:insaan|insan|aadmi|admi|karmi)|human|grahak\s+seva(?:\s+adhikari)?)\s+(?:se|ko)\s+(?:baat|bat|connect|call\s+connect|line\s+par\s+lo)|(?:kisi\s+)?(?:insaan|insan|aadmi|admi|representative|karmi)\s+se\s+(?:connect|baat|bat)(?:\s+kar\w*)?|(?:human|agent|insaan|insan|aadmi|admi|support\s+(?:team|executive)|grahak\s+seva(?:\s+adhikari)?)\s+(?:ko\s+|se\s+)?(?:connect\s+kar\w*|line\s+par\s+lo)|(?:agent|human|customer\s+(?:care|support))\s+(?:chahiye|bulao|connect\s+kar\w*))\b|"
+    r"कस्टमर\s*(?:केयर|सपोर्ट(?:\s*(?:टीम|अधिकारी))?)|ग्राहक\s*सेवा(?:\s*(?:अधिकारी|प्रतिनिधि))?|सपोर्ट\s*(?:टीम|कर्मचारी|अधिकारी)|एजेंट\s*(?:से\s*बात|से\s*कनेक्ट|चाहिए)|(?:किसी\s+)?(?:असली\s+)?(?:इंसान|आदमी|व्यक्ति|कर्मचारी|प्रतिनिधि|स्टाफ)\s*(?:से\s+(?:\S+\s+){0,2}(?:बात|कनेक्ट|जोड़)|को\s+(?:\S+\s+){0,2}जोड़)|मानव\s*(?:सहायता|एजेंट)|सुपरवाइजर|"
+    r"மனித\s*(?:உதவி|ஏஜென்ட்)|ஏஜென்[ட்].*?(?:பேச|இணை|$)|ஏஜென்ட(?:ிடம்|ுடன்)?\s*பேச|கஸ்டமர்\s*கேர்|வாடிக்கையாளர்\s*சேவை|பிரதிநிதி\w*|நபரிடம்\s*பேச|மனிதரிடம்\s*பேச"
     r")",
     re.IGNORECASE,
 )
@@ -226,7 +227,7 @@ _HUMAN_CLAUSE_SPLIT_RE = re.compile(
 
 _HUMAN_NEGATION_RE = re.compile(
     r"(?:"
-    r"\b(?:no|not|dont|don't|do\s+not|never|no\s+need(?:\s+to)?|dont\s+need|don't\s+need|do\s+not\s+need|dont\s+want|don't\s+want|do\s+not\s+want|avoid|without|stop)\b|"
+    r"\b(?:no|not|dont|don't|do\s+not|never|rather\s+not|would\s+rather\s+not|no\s+need\s+(?:to|for)|dont\s+need|don't\s+need|do\s+not\s+need|dont\s+want|don't\s+want|do\s+not\s+want|avoid|without|stop)\b|"
     r"\b(?:nahi|nahin|na|mat|zaroorat\s+nahi|jarurat\s+nahi|vendam|venda|venam|thevai\s*illai|thevaiyillai)\b|"
     r"नहीं|मत|ज़रूरत\s*नहीं|जरूरत\s*नहीं|बगैर|"
     r"வேண்டாம்|இல்லை|தேவையில்லை"
@@ -291,10 +292,16 @@ def strip_edge_fillers(norm_text: str) -> str:
     return " ".join(tokens)
 
 
+_HUMAN_MENTION_FOR_NEG_RE = re.compile(
+    r"(?:\b(?:agent|human|customer\s+(?:care|support)|representative|operator|insaan|insan|support\s+team|grahak\s+seva)\b|ग्राहक\s*सेवा|एजेंट|प्रतिनिधि|மனித|ஏஜென்ட்)",
+    re.IGNORECASE,
+)
+
+
 def has_negated_human_mention(text: str) -> bool:
     """Return True when customer mentions human/agent only to decline transfer."""
     nfc = unicodedata.normalize("NFC", text or "")
-    if not _HUMAN_REQUEST_RE.search(nfc):
+    if not (_HUMAN_REQUEST_RE.search(nfc) or (_HUMAN_MENTION_FOR_NEG_RE.search(nfc) and _HUMAN_NEGATION_RE.search(nfc))):
         return False
     return not is_human_request(nfc)
 
@@ -416,10 +423,15 @@ def classify_confirmation_reply(
             reason="switch_to_rto",
         )
 
-    if pending_action == "prepaid" and re.search(
-        r"\b(?:payment|prepaid|online)\b.{0,12}\b(?:nahi|nahin|mat|not)\b|\bcash\s+(?:dunga|doonga|dega|denge|on\s+delivery|cod)\b",
-        norm,
-        re.IGNORECASE,
+    if (
+        pending_action == "prepaid"
+        and extracted_date is None
+        and extracted_slot is None
+        and re.search(
+            r"\b(?:payment|prepaid|online)\b.{0,12}\b(?:nahi|nahin|mat|not)\b|\bcash\s+(?:dunga|doonga|dega|denge|on\s+delivery|cod)\b",
+            norm,
+            re.IGNORECASE,
+        )
     ):
         return ConfirmationDecision(
             category="NEGATIVE",
@@ -459,12 +471,12 @@ def classify_confirmation_reply(
                     text,
                     re.IGNORECASE,
                 ) or re.search(
-                    r"(?:not|no)\s+(?:in\s+(?:the\s+)?)?(?:morning|afternoon|evening)",
+                    r"(?:not|no)\s+(?:in\s+(?:the\s+)?)?(?:morning|afternoon|evening)(?!\s+(?:works|is\s+better|better|prefer|instead|ko|chahiye|please)\b)",
                     text,
                     re.IGNORECASE,
                 ):
                     if not re.search(
-                        r"(?:nahi|nahin|mat|not)\s+(?:morning|afternoon|evening|subah|subhe|subha|dopahar|dopher|shaam|sham|sam)",
+                        r"(?:nahi|nahin|mat|not|no)\s*[, ]*(?:morning|afternoon|evening|subah|subhe|subha|dopahar|dopher|shaam|sham|sam)(?:\s+(?:works|is\s+better|better|prefer|instead|ko|chahiye))?",
                         text,
                         re.IGNORECASE,
                     ):
@@ -532,12 +544,18 @@ def classify_confirmation_reply(
                     updated_slot=None,
                     reason="contrastive_ambiguous_hour_asks_slot",
                 )
+            if has_neg:
+                return ConfirmationDecision(
+                    category="NEGATIVE",
+                    normalized_text=norm,
+                    has_question_mark=has_q,
+                    reason="contrastive_with_negation_rejects_pending",
+                )
             return ConfirmationDecision(
-                category="CORRECTION",
+                category="AMBIGUOUS",
                 normalized_text=norm,
                 has_question_mark=has_q,
-                needs_new_schedule=True,
-                reason="contrastive_correction_without_slot",
+                reason="contrastive_marker_without_replacement_clarifies",
             )
 
     if pending_action in {"address_update", "prepaid", "rto"} and (

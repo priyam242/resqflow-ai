@@ -39,9 +39,6 @@ _ABUSE_PHRASES = (
 )
 
 _OPT_OUT_PHRASES = (
-    "unsubscribe",
-    "opt out",
-    "opt-out",
     "band karo",
     "bhejna band karo",
     "message band karo",
@@ -58,27 +55,55 @@ _EXACT_STOP_RE = re.compile(r"^\s*stop[\s!.,?]*$", re.IGNORECASE)
 _STOP_FILLER_TOKENS = frozenset({"stop", "please", "pls", "plz", "ok", "okay", "now", "ji", "sir", "bhai"})
 _STOP_NEGATED_RE = re.compile(
     r"(?:"
-    r"\b(?:do\s+not|don'?t|dont|never|not|no\s+need\s+to)\s+(?:to\s+)?(?:stop|unsubscribe|opt[\s-]*out)\b|"
-    r"(?:band|बंद)\s+(?:mat|मत)\b|"
+    r"\b(?:do\s+not|don't|dont|never|not|no\s+need\s+to)\b(?:\s+\w+){0,4}\s+\b(?:to\s+)?(?:stop|unsubscribe|opt[\s-]*out|block|mute|remove)\b|"
+    r"\b(?:still\s+want|keep\s+(?:sending|updating|messaging|notifying))\b(?:\s+\w+){0,4}\s+\b(?:messages?|msg|notifications?|alerts?|reminders?|updates?|texts?)\b|"
+    r"(?:band|बंद|roko|रोको)\s*(?:mat|मत|na|ना)\b|\b(?:mat|मत|na|ना)\s*(?:band|बंद|roko|रोको)\b|"
+    r"(?:updates?|messages?|संदेश|अपडेट)\s+(?:milte\s+rehne|मिलते\s+रहने)|"
     r"நிறுத்த\s*வேண்டாம்"
     r")",
     re.IGNORECASE,
 )
+_COMM_NOUN_FRAG = (
+    r"(?:messages?|messaging|msg|msgs|texts?|texting|sms(?:\s+notifications?)?|"
+    r"whatsapp(?:\s+(?:messages?|alerts?|updates?))?|notifications?|alerts?|reminders?|"
+    r"(?:delivery|order|shipment|tracking|status|these|those|all|your|any|more|future|further)\s+updates?|updates|"
+    r"संदेश|मैसेज|मेसेज|एसएमएस|व्हाट्सएप|नोटिफिकेशन|अपडेट|रिमाइंडर|"
+    r"அறிவிப்பு(?:களை)?|செய்தி(?:கள்|யும்)?)"
+)
+_MOD_TOKENS = r"(?:(?!(?:not|never|don't|dont|wrong)\b)[A-Za-z0-9\u0900-\u097F\u0B80-\u0BFF']+\s+){0,3}"
 _OPT_OUT_COMM_RE = re.compile(
     r"(?:"
-    r"\b(?:stop|cease|mute|block)\s+(?:(?:all|any|the|your|future|further)\s+){0,3}(?:messaging(?:\s+me)?|messages?|texts?|texting(?:\s+me)?|sms|whatsapp(?:\s+messages?)?|notifications?|alerts?|reminders?|updates?|contacting(?:\s+me)?|calling(?:\s+me)?)\b|"
-    r"\bstop\s+sending(?:\s+me)?(?:\s+(?:all|any|the|your|future|further)){0,3}(?:\s+(?:messages?|texts?|sms|whatsapp|notifications?|alerts?|reminders?|updates?))?(?=\s*$|[,.!?;])"
+    r"\b(?:unsubscribe|opt[\s-]*out)\b|"
+    rf"\b(?:stop|cease|quit|mute|block|halt)\s+(?:(?:sending|messaging|texting|contacting|calling|notifying|updating|bothering)\s+)?(?:(?:me|us)\s+)?{_MOD_TOKENS}{_COMM_NOUN_FRAG}\b|"
+    r"\b(?:stop|cease|quit)\s+(?:contacting|messaging|texting|calling|notifying|updating|bothering)\s+(?:me|us|(?:my|this)\s+(?:number|phone|whatsapp))\b|"
+    rf"\b(?:stop|cease|quit)\s+sending(?:\s+(?:me|us))?(?:\s+(?:all|any|more|the|your|future|further|automated|these|those)){{0,3}}(?:\s+{_COMM_NOUN_FRAG})?(?=\s*$|[,.!?;])|"
+    r"\b(?:do\s+not|don't|dont|never)\s+(?:(?:ever|again|more|further|bother)\s+)*(?:message|msg|text|sms|contact|notify|ping|bother|disturb)\s+(?:me|us|(?:my|this)\s+(?:number|phone|whatsapp))\b|"
+    r"\b(?:do\s+not|don't|dont|never)\s+(?:bother\s+)?(?:sending|messaging|texting|contacting|notifying)\s+(?:me|us|(?:my|this)\s+(?:number|phone|whatsapp))\b|"
+    rf"\b(?:do\s+not|don't|dont|never)\s+(?:bother\s+)?send(?:ing)?(?:\s+(?:me|us))?\s+{_MOD_TOKENS}{_COMM_NOUN_FRAG}\b|"
+    rf"\b(?:do\s+not|don't|dont)\s+want\s+(?:to\s+(?:receive|get)\s+|any\s+|more\s+)?{_MOD_TOKENS}{_COMM_NOUN_FRAG}\b|"
+    rf"\bno\s+(?:more|further)\s+{_MOD_TOKENS}{_COMM_NOUN_FRAG}\b|"
+    rf"\b(?:remove|take)\s+(?:me|my\s+number)\s+(?:from|off)\s+{_MOD_TOKENS}(?:{_COMM_NOUN_FRAG}|list)\b|"
+    rf"{_COMM_NOUN_FRAG}[^,।;.]{{0,45}}\b(?:mat\s+(?:kar\w*|bhej\w*)|na\s+(?:kar\w*|bhej\w*)|bhejna\s+band(?:\s+(?:kar(?:\s+(?:do|dijiye|diya|de|dena))?|kij\w*|kr\w*))?|band(?:\s+(?:kar(?:\s+(?:do|dijiye|diya|de|dena))?|kij\w*|kr\w*))?(?=\s*$|[,.!?;])|nahi\s+chahiye|(?<!mat\s)(?<!na\s)roko)\b|"
+    rf"{_COMM_NOUN_FRAG}[^,।;.]{{0,45}}(?:(?:मत|न|ना)\s*(?:भेज\w*|कर\w*)|बंद\s*(?:कर\w*|कीजिए)|नहीं\s*चाहिए|हटा\s*(?:दें|दो|दीजिए))|"
+    rf"{_COMM_NOUN_FRAG}[^,।;.]{{0,35}}(?:அனுப்பாதீர்கள்|வேண்டாம்|நிறுத்த\w*)"
     r")",
     re.IGNORECASE,
 )
 
 
+def _normalize_guardrail_text(text: str) -> str:
+    import unicodedata
+    nfc = unicodedata.normalize("NFC", (text or "").strip())
+    return nfc.replace("’", "'").replace("‘", "'").replace("ʼ", "'")
+
+
 def is_opt_out_message(cleaned: str) -> bool:
-    """Return True only when text requests communication opt-out without negation."""
-    lower = cleaned.lower()
-    if _STOP_NEGATED_RE.search(cleaned):
+    """Return True only when text requests communication opt-out without consent-retention negation."""
+    norm_text = _normalize_guardrail_text(cleaned)
+    lower = norm_text.lower()
+    if _STOP_NEGATED_RE.search(norm_text):
         return False
-    if _EXACT_STOP_RE.match(cleaned):
+    if _EXACT_STOP_RE.match(norm_text):
         return True
 
     # Handle standalone STOP with emojis or polite/filler words ("STOP please", "please STOP", "STOP 🛑").
@@ -86,10 +111,10 @@ def is_opt_out_message(cleaned: str) -> bool:
     if words and "stop" in words and all(w in _STOP_FILLER_TOKENS for w in words):
         return True
 
-    if _OPT_OUT_COMM_RE.search(cleaned):
+    if _OPT_OUT_COMM_RE.search(norm_text):
         return True
 
-    return any(phrase in lower or phrase in cleaned for phrase in _OPT_OUT_PHRASES)
+    return any(phrase in lower or phrase in norm_text for phrase in _OPT_OUT_PHRASES)
 
 _NO_PROMISE_PHRASES = (
     "discount",
