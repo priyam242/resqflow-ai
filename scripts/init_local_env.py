@@ -10,6 +10,7 @@ import getpass
 import os
 import secrets
 import stat
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -40,14 +41,18 @@ def main() -> int:
         return 1
 
     print("Initializing local development .env from .env.example (secrets will not be echoed).")
-    try:
-        ops_user = input("OPS_USERNAME [ops-admin]: ").strip() or "ops-admin"
-    except EOFError:
-        ops_user = "ops-admin"
-    try:
-        ops_pass = getpass.getpass("OPS_PASSWORD (>= 8 chars, hidden; leave blank to generate random): ").strip()
-    except EOFError:
-        ops_pass = ""
+    if sys.stdin.isatty():
+        try:
+            ops_user = input("OPS_USERNAME [ops-admin]: ").strip() or "ops-admin"
+        except EOFError:
+            ops_user = "ops-admin"
+        try:
+            ops_pass = getpass.getpass("OPS_PASSWORD (>= 8 chars, hidden; leave blank to generate random): ").strip()
+        except EOFError:
+            ops_pass = ""
+    else:
+        ops_user = sys.stdin.readline().strip() or "ops-admin"
+        ops_pass = sys.stdin.readline().strip()
     if not ops_pass:
         ops_pass = secrets.token_urlsafe(12)
         print("Generated random local OPS_PASSWORD and saved directly into .env (not printed).")
