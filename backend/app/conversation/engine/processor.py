@@ -213,6 +213,13 @@ def process_turn(
                     "tms_sync_result": "not_executed",
                 },
             )
+        if guard.preference_question and stage == ConversationStage.AWAITING_CONFIRMATION and ctx.current_proposal:
+            if ctx.current_proposal.action_type == "reattempt":
+                ctx.deferred_proposal_version = ctx.current_proposal.proposal_version
+            else:
+                apply_proposal_invalidation(ctx, reason="superseded")
+                ctx.current_intent = None
+                stage = authorize_transition(stage, ConversationStage.AWAITING_REPLY)
         ctx.state_version += 1
         return ConversationDecision(
             next_stage=stage,
@@ -370,7 +377,7 @@ def process_turn(
             decision_source=res_source,
         )
 
-    # After an explicit deferral, require the customer to restate delivery details.
+    # After an explicit deferral or preference question, require restating delivery details.
     prop = ctx.current_proposal
     if stage == ConversationStage.AWAITING_CONFIRMATION and prop and prop.action_type == "reattempt":
         if interp.intent == "clarify_pending" and re.search(

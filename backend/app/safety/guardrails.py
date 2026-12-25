@@ -119,11 +119,59 @@ _OPT_OUT_INFORMATION = re.compile(
 )
 
 
+# Questions about messaging are distinct from instructions to change it.
+_OPT_TOPIC = re.compile(
+    r"\b(?:opt(?:ing)?[ -]*(?:(?:me|us)[ -]*)?out|unsubscrib(?:e|ing))\b"
+    r"|ऑप्ट\s*आउट|अनसब्सक्राइब", re.I,
+)
+_INQUIRY = re.compile(
+    r"^(?:(?:hi|hello|hey|please|kindly)[,\s]+)*"
+    r"(?:what|where|when|how|why|which|does|did|do|is|are|will|would|if|"
+    r"should|could|can|may|must|explain|tell\s+me|kya|agar|क्या|अगर)\b"
+    r"|\b(?:whether|how\s+to|not\s+sure|haven't\s+decided|kaise|matlab|kya|hogi|"
+    r"option|button|meaning|later|might|considering|thinking\s+about)\b"
+    r"|कैसे|क्या|मतलब|[?？]", re.I,
+)
+_DIRECT_REQUEST = re.compile(
+    r"^(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
+    r"(?:unsubscribe\s+(?:me|us)|opt\s+(?:me|us)\s+out|stop\s+(?:sending|texting|messaging))\b"
+    r"|^(?:kya\s+aap\b.*?(?:band|opt[\s-]*out|unsub)|क्या\s+आप\b.*?(?:बंद|ऑप्ट\s*आउट|अनसब्सक्राइब))",
+    re.I,
+)
+_HI_STOP_QUERY = re.compile(
+    r"^(?:(?:kya\s+(?:mai?n|mujhe|hum)|agar\s+mai?n)\b|क्या\s+(?:मैं|मुझे)|अगर\s+मैं)"
+    r"|\b(?:kya\s+hog\w*|ruke\w*\s+kya|hoga\s+kya|hogi\s+kya)\b"
+    r"|रुकेगी\s*क्या|होगी\s*क्या|क्या\s*होगा",
+    re.I,
+)
+_HI_STOP_PHRASE = re.compile(
+    r"(?:message|messages|msg|sms|संदेश|मैसेज)\s+(?:band|बंद)"
+    r"|(?:संदेश|मैसेज)\s+.*बंद",
+    re.I,
+)
+
+
+def _information_only(text: str) -> bool:
+    if _OPT_OUT_INFORMATION.fullmatch(text):
+        return True
+    if _STOP_NEGATED_RE.search(text):
+        return False  # Preserve other instructions, e.g. "Don't opt me out, deliver tomorrow".
+    topic = _OPT_TOPIC.search(text)
+    hi_comm_q = bool(_HI_STOP_QUERY.search(text) and (_OPT_OUT_COMM_RE.search(text) or _HI_STOP_PHRASE.search(text)))
+    if not topic and not hi_comm_q and not (re.search(r"\bstop\b", text, re.I) and _OPT_OUT_COMM_RE.search(text)):
+        return False
+    if re.match(r"^(?:do\s+not|don't|never)\s+", text, re.I):
+        return False
+    if _DIRECT_REQUEST.match(text) and not re.search(r"\b(?:if|unless|later|when)\b", text, re.I):
+        return False
+    return bool(_INQUIRY.search(text) or hi_comm_q)
+
+
 def is_opt_out_message(cleaned: str) -> bool:
     """Return True only when text requests communication opt-out without consent-retention negation."""
     norm_text = _normalize_guardrail_text(cleaned)
     lower = norm_text.lower()
-    if _OPT_OUT_INFORMATION.fullmatch(norm_text) or _STOP_NEGATED_RE.search(norm_text):
+    if _information_only(norm_text) or _STOP_NEGATED_RE.search(norm_text):
         return False
     if _EXACT_STOP_RE.match(norm_text):
         return True
@@ -186,6 +234,7 @@ class GuardrailResult:
 
     outcome: GuardrailOutcome
     reply_text: str
+    preference_question: bool = False
 
 
 def check_guardrails(text: str, lang: LanguageCode) -> GuardrailResult | None:
@@ -200,9 +249,10 @@ def check_guardrails(text: str, lang: LanguageCode) -> GuardrailResult | None:
             reply_text=abuse_polite_close(lang),
         )
 
-    if _OPT_OUT_INFORMATION.fullmatch(_normalize_guardrail_text(cleaned)):
+    if _information_only(_normalize_guardrail_text(cleaned)):
         return GuardrailResult(
             outcome="redirect",
+            preference_question=True,
             reply_text="To stop messages for this shipment, reply STOP. Your preference has not changed.",
         )
 

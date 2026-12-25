@@ -111,3 +111,67 @@ def test_explicit_multilingual_opt_out_honored_immediately(text: str) -> None:
     assert detail["shipment"]["opted_out"]
     assert detail["conversation"]["resolved_outcome"] == "opt_out"
     assert [r["action_type"] for r in detail["idempotency_records"]] == ["opt_out"]
+
+
+@pytest.mark.parametrize("question", [
+    'How do I unsubscribe from SMS?',
+    'Will I lose tracking if I opt out?',
+    'Does opting out cancel the delivery?',
+    'Where is the unsubscribe button?',
+    'Is it mandatory to unsubscribe?',
+    'What is opt out?',
+    'Can I unsubscribe after delivery?',
+    'Please explain how to opt out',
+    'What happens when I unsubscribe?',
+    'Is there an opt out option?',
+    'I am not sure whether to unsubscribe',
+    "I haven't decided whether to opt out",
+    'unsubscribe ka matlab kya hai?',
+    'opt out karne se delivery cancel hogi kya?',
+    'अगर मैं unsubscribe करूँ तो क्या होगा?',
+    'मुझे opt out नहीं करना है',
+])
+def test_optout_mention_is_not_a_shipment_command(question: str) -> None:
+    detail = _run_turns(question)
+    assert not detail["shipment"]["opted_out"]
+    assert not detail["idempotency_records"]
+    assert detail["conversation"].get("pending_action") != "rto"
+    assert _run_turns(question, "STOP")["shipment"]["opted_out"]
+
+
+@pytest.mark.parametrize("text", [
+    "How do I unsubscribe from SMS?", "What is opt out?", "How can I stop receiving messages?",
+    "Please tell me how to stop messages", "Does opting out cancel the delivery?",
+])
+def test_preference_question_cannot_confirm_an_old_booking(text: str) -> None:
+    assert not _run_turns("kal morning", text, "yes")["idempotency_records"]
+    assert _run_turns("kal morning", text, "kal evening", "yes")["conversation"]["resolved_outcome"] == "reattempt"
+
+
+@pytest.mark.parametrize("text", [
+    "Please unsubscribe me, thank you", "Unsubscribe my number", "Please unsubscribe, thanks",
+    "Can you unsubscribe me?", "Could you please opt me out?",
+    "क्या आप मैसेज बंद कर सकते हैं?",
+])
+def test_direct_requests_with_polite_language(text: str) -> None:
+    assert _run_turns("kal morning", text, "yes")["shipment"]["opted_out"]
+
+
+@pytest.mark.parametrize("text", [
+    "क्या मैं मैसेज बंद कर सकता हूँ?",
+    "संदेश बंद करने से डिलीवरी रुकेगी क्या?",
+])
+def test_hindi_message_stop_questions_preserve_consent(text: str) -> None:
+    detail = _run_turns(text)
+    assert not detail["shipment"]["opted_out"]
+    assert not detail["idempotency_records"]
+    assert _run_turns(text, "STOP")["shipment"]["opted_out"]
+
+
+def test_preference_question_during_pending_rto_defers_rto() -> None:
+    detail = _run_turns("cancel order", "What is opt out?", "yes")
+    assert not detail["shipment"]["opted_out"]
+    assert not detail["idempotency_records"]
+    reconfirmed = _run_turns("cancel order", "What is opt out?", "cancel order", "yes")
+    assert reconfirmed["conversation"]["resolved_outcome"] == "rto"
+
