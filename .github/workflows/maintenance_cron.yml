@@ -34,7 +34,7 @@ jobs:
           HEALTH_URL="${RESQFLOW_APP_URL%/}/api/health"
           WOKEN=0
           HC="000"
-          for attempt in 1 2 3 4 5 6; do
+          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
             HC=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 25 "$HEALTH_URL" || echo "000")
             echo "Warmup attempt $attempt -> HTTP $HC"
             if [ "$HC" = "200" ]; then
@@ -44,7 +44,7 @@ jobs:
             sleep 10
           done
           if [ "$WOKEN" != "1" ]; then
-            echo "::error::Render instance did not return HTTP 200 on /api/health after 6 read-only warmup attempts (last HTTP $HC); aborting before maintenance POST."
+            echo "::error::Render instance did not return HTTP 200 on /api/health after 12 read-only warmup attempts (last HTTP $HC); aborting before maintenance POST."
             exit 1
           fi
 

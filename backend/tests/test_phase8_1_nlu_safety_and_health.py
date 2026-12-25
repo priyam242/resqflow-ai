@@ -215,3 +215,50 @@ def test_section_10_12_system_health_and_honest_metrics() -> None:
         assert "not guaranteed" in rep["scheduler"]["configured_schedule"].lower()
     db.close()
     eng.dispose()
+
+
+def test_phase8_2_contrast_pata_old_address_human_tarikh_and_rto_confirmations() -> None:
+    """Verify Phase 8.2 NLU repairs: EN slot contrast, Hindi pata nahi, keep old addr, Dec 26/tarikh & Hindi RTO."""
+    # English multi-slot contrast must book evening/afternoon, NEVER morning
+    st1, ctx1, wr1, _ = _eval_turns(["Morning tomorrow was wrong, make it evening", "Yes"], lang="en")
+    assert st1 == ConversationStage.RESOLVED and wr1 == ["reattempt"]
+    assert ctx1.requested_slot == "evening" and ctx1.requested_date == "2026-12-25"
+
+    st2, ctx2, wr2, _ = _eval_turns(["Actually cancel morning and try Saturday afternoon", "Yes"], lang="en")
+    assert st2 == ConversationStage.RESOLVED and wr2 == ["reattempt"]
+    assert ctx2.requested_slot == "afternoon" and ctx2.requested_date == "2026-12-26"
+
+    # Ambiguous morning or evening stays clarify
+    st_amb, _, wr_amb, _ = _eval_turns(["Tomorrow morning or evening"], lang="en")
+    assert st_amb == ConversationStage.AWAITING_REPLY and wr_amb == []
+
+    # Devanagari 'पता नहीं' must clarify, never jump to awaiting_pincode
+    st_pata, _, wr_pata, _ = _eval_turns(["कल सुबह या शाम कुछ पता नहीं"], lang="hi")
+    assert st_pata == ConversationStage.AWAITING_REPLY and wr_pata == []
+
+    # Keep old address exits address_update cleanly
+    st_old, ctx_old, wr_old, _ = _eval_turns(["address change karna hai", "purana address hi rehne do"])
+    assert st_old == ConversationStage.AWAITING_REPLY and wr_old == []
+    assert ctx_old.current_proposal is None
+
+    # 'haan lekin 6 baje' transitions to awaiting_slot while keeping 'kal' (2026-12-25)
+    st_6b, ctx_6b, wr_6b, _ = _eval_turns(["kal morning", "haan lekin 6 baje", "evening", "yes"])
+    assert st_6b == ConversationStage.RESOLVED and wr_6b == ["reattempt"]
+    assert ctx_6b.requested_slot == "evening" and ctx_6b.requested_date == "2026-12-25"
+
+    # Month-first Dec 26 & 26 tarikh & typos
+    st_d1, ctx_d1, wr_d1, _ = _eval_turns(["Please try Dec 26 afternoon", "Confirmed"], lang="en")
+    assert st_d1 == ConversationStage.RESOLVED and ctx_d1.requested_date == "2026-12-26" and ctx_d1.requested_slot == "afternoon" and wr_d1 == ["reattempt"]
+
+    st_d2, ctx_d2, wr_d2, _ = _eval_turns(["kal aftrnon 1 bje bhejna", "haan kr do"])
+    assert st_d2 == ConversationStage.RESOLVED and ctx_d2.requested_date == "2026-12-25" and ctx_d2.requested_slot == "afternoon" and wr_d2 == ["reattempt"]
+
+    # Hindi UPI prepaid, Hindi RTO + 'हाँ कैंसल', and human escalation triggers
+    st_upi, ctx_upi, wr_upi, _ = _eval_turns(["यूपीआई से भुगतान करूंगा", "जी हाँ"], lang="hi")
+    assert st_upi == ConversationStage.RESOLVED and wr_upi == ["prepaid"]
+
+    st_rto, ctx_rto, wr_rto, _ = _eval_turns(["यह पार्सल कैंसल कर दो वापस ले जाओ", "हाँ कैंसल"], lang="hi")
+    assert st_rto == ConversationStage.RESOLVED and wr_rto == ["rto"]
+
+    st_hum, ctx_hum, wr_hum, _ = _eval_turns(["mujhe kisi insaan se baat karni hai"])
+    assert st_hum == ConversationStage.HUMAN_ACTIVE and ctx_hum.ownership == "human" and wr_hum == []

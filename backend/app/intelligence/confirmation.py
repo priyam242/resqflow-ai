@@ -61,6 +61,9 @@ _AFFIRMATIVE_EXACT: frozenset[str] = frozenset(
         "haan kar do",
         "haan kardo",
         "haan krdo",
+        "haan kr do",
+        "haan bhej do",
+        "done hai",
         "haan pakka",
         "haan pakka kar do",
         "haan pakka kardo",
@@ -94,6 +97,10 @@ _AFFIRMATIVE_EXACT: frozenset[str] = frozenset(
         # Hindi (Unicode NFC)
         "हाँ",
         "हां",
+        "हाँ भेज दो",
+        "हां भेज दो",
+        "भेज दो",
+        "कन्फर्म",
         "जी हाँ",
         "जी हां",
         "हाँ पक्का कर दो",
@@ -137,8 +144,8 @@ _AFFIRMATIVE_PATTERNS = (
     re.compile(
         r"^(?:yes|yeah|yep|ok|okay|sure)(?:\s+(?:please|confirm(?:ed)?(?:\s+(?:it|cancel|cancellation|rto|prepaid|reattempt|address))?|go\s+ahead|schedule\s+it|switch\s+it|mark\s+rto|cancel(?:\s+(?:it|the\s+order))?|do\s+it|proceed))+$"
     ),
-    re.compile(r"^(?:ji\s+)?(?:haan|haa|han)(?:\s+(?:bhai|ji|pakka|confirm(?:ed)?|theek\s+hai|yahi\s+sahi\s+hai|kar\s+do|kardo|kar\s+dijiye))+$"),
-    re.compile(r"^(?:जी\s+)?(?:हाँ|हां|ठीक\s+है)?(?:\s*(?:पक्का|कन्फर्म|शेड्यूल|बिल्कुल|यही\s+सही))?\s*(?:कर\s*दो|कर\s*दीजिए|कर\s*दें)$"),
+    re.compile(r"^(?:ji\s+)?(?:haan|haa|han)(?:\s+(?:bhai|ji|pakka|confirm(?:ed)?|theek\s+hai|yahi\s+sahi\s+hai|kar\s+do|kr\s+do|kardo|krdo|bhej\s+do|kar\s+dijiye))+$"),
+    re.compile(r"^(?:जी\s+)?(?:हाँ|हां|ठीक\s+है)?(?:\s*(?:पक्का|कन्फर्म|शेड्यूल|बिल्कुल|यही\s+सही))?\s*(?:कर\s*दो|करो|कर\s*दीजिए|कर\s*दें|भेज\s*दो)$"),
     re.compile(r"^(?:जी\s+)?(?:हाँ|हां|बिल्कुल)\s+(?:पक्का|कन्फर्म|ठीक\s+है)$"),
     re.compile(r"^(?:ஆம்|ஆமாம்|சரி)(?:\s+(?:செய்யுங்கள்|பண்ணுங்க|உறுதி\s*செய்கிறேன்))$"),
 )
@@ -203,8 +210,8 @@ _CONTRASTIVE_RE = re.compile(
 
 _HUMAN_REQUEST_RE = re.compile(
     r"(?:"
-    r"\b(?:talk\s+to\s+(?:a\s+)?(?:human|agent|person|executive|representative)|human\s+(?:agent|help|support)|customer\s+care|agent\s+se\s+baat|operator\s+se\s+baat|human\s+se\s+baat(?:\s+karni\s+hai)?)\b|"
-    r"कस्टमर\s*केयर|एजेंट\s*से\s*बात|इंसान\s*से\s*बात|मानव\s*सहायता|"
+    r"\b(?:talk\s+to\s+(?:a\s+)?(?:human|agent|person|executive|representative|supervisor)|transfer\s+me\s+to\s+(?:a\s+)?(?:human|agent|person|supervisor|representative)|human\s+(?:agent|help|support|supervisor)|customer\s+care|agent\s+se\s+baat|operator\s+se\s+baat|(?:kisi\s+)?insaan\s+se\s+baat(?:\s+karni\s+hai)?|human\s+se\s+baat(?:\s+karni\s+hai)?)\b|"
+    r"कस्टमर\s*केयर|एजेंट\s*से\s*बात|(?:किसी\s+)?इंसान\s*से\s*बात|मानव\s*सहायता|"
     r"மனித\s*உதவி|ஏஜென்ட்"
     r")",
     re.IGNORECASE,
@@ -279,6 +286,7 @@ def classify_confirmation_reply(
     has_prepaid: bool = False,
     has_addr_marker: bool = False,
     has_negated_cancel: bool = False,
+    is_ambiguous_hour: bool = False,
 ) -> ConfirmationDecision:
     """Classify a customer reply when an action is awaiting confirmation.
 
@@ -467,6 +475,15 @@ def classify_confirmation_reply(
             )
 
         if has_contrast:
+            if is_ambiguous_hour:
+                return ConfirmationDecision(
+                    category="CORRECTION",
+                    normalized_text=norm,
+                    has_question_mark=has_q,
+                    updated_date=extracted_date,
+                    updated_slot=None,
+                    reason="contrastive_ambiguous_hour_asks_slot",
+                )
             return ConfirmationDecision(
                 category="CORRECTION",
                 normalized_text=norm,
@@ -533,9 +550,15 @@ def classify_confirmation_reply(
             reason="affirmative_pattern_match",
         )
 
-    if pending_action == "rto" and re.match(
-        r"^(?:yes|yeah|yep|ok|okay|sure|haan|haa|han|ji)(?:\s+(?:cancel(?:\s+kar\s*do)?|rto))+$",
-        core,
+    if pending_action == "rto" and (
+        re.match(
+            r"^(?:yes|yeah|yep|ok|okay|sure|haan|haa|han|ji)(?:\s+(?:cancel(?:\s+kar\s*do)?|rto))+$",
+            core,
+        )
+        or re.match(
+            r"^(?:जी\s+)?(?:हाँ|हां)(?:\s+(?:कैंसल|रद्द|वापस)(?:\s*(?:कर\s*दो|करो|कर\s*दीजिए))?)+$",
+            core,
+        )
     ):
         return ConfirmationDecision(
             category="AFFIRMATIVE",

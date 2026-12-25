@@ -69,6 +69,7 @@ _AMBIGUOUS_DELIVERY_RE = re.compile(
     r"\b(?:maybe|not\s+sure|unsure|confused|shayad)\b|"
     r"\b(?:or\s+not|ya\s+nahi|ya\s+na)\b|"
     r"\b(?:today|tomorrow|aaj|kal|parso)\s+(?:or|ya)\s+(?:today|tomorrow|aaj|kal|parso)\b|"
+    r"सुबह\s*या\s*शाम|शाम\s*या\s*सुबह|कुछ\s*पता\s*नही?|"
     r"शायद|या नहीं|நிச்சயமில்லை"
     r")",
     re.IGNORECASE,
@@ -77,7 +78,8 @@ _AMBIGUOUS_DELIVERY_RE = re.compile(
 _EXPLICIT_RTO_VERB_RE = re.compile(
     r"(?:"
     r"\b(?:cancel|return|rto|wapas|never\s+ordered|didn't\s+order|did\s+not\s+order|not\s+ordered)\b|"
-    r"ऑर्डर नहीं किया|वापस|रद्द|ஆர்டர் செய்யவில்லை|திருப்பி|ரத்து"
+    r"(?<!kal\s)(?<!aaj\s)(?<!parso\s)(?<!today\s)(?<!tomorrow\s)\b(?:mujhe\s+)?delivery\s+nahi\s+chahiye\b|"
+    r"ऑर्डर नहीं किया|वापस|रद्द|कैंसल|नहीं\s+चाहिए|नहीं\s+लेना|ஆர்டர் செய்யவில்லை|திருப்பி|ரத்து"
     r")",
     re.IGNORECASE,
 )
@@ -159,8 +161,13 @@ _RTO_PHRASES = (
     "ऑर्डर मैंने नहीं किया",
     "मैंने ऑर्डर नहीं किया",
     "नहीं चाहिए",
+    "नहीं लेना",
     "वापस ले जाइए",
+    "वापस ले जाओ",
+    "वापस कर दीजिए",
     "वापस भेज",
+    "कैंसल कर दो",
+    "कैंसल",
     "रद्द करके वापस",
     "रद्द कर दें",
     "ஆர்டர் செய்யவில்லை",
@@ -182,6 +189,9 @@ _PREPAID_PHRASES = (
     "प्रीपेड",
     "ऑनलाइन भुगतान",
     "ऑनलाइन पे",
+    "यूपीआई",
+    "भुगतान",
+    "पेमेंट लिंक",
     "ஆன்லைனில் செலுத்தலாமா",
     "ஆன்லைன",
     "ஆன்லைன்",
@@ -190,7 +200,6 @@ _PREPAID_PHRASES = (
 
 _ADDRESS_MARKERS = (
     "address",
-    "पता",
     "फ्लैट",
     "रोड",
     "सेक्टर",
@@ -224,7 +233,12 @@ _ADDRESS_MARKERS = (
 )
 
 _PATA_UNKNOWN_RE = re.compile(
-    r"\b(?:pata\s+nahi|nahi\s+pata|kya\s+pata|pata\s+chal|pata\s+lag)\b",
+    r"(?:\b(?:pata\s+nahi|nahi\s+pata|kya\s+pata|pata\s+chal|pata\s+lag)\b|पता\s*(?:नहीं|नही)|नहीं\s*पता|क्या\s*पता|कुछ\s*पता\s*नही?)",
+    re.IGNORECASE,
+)
+
+_KEEP_OLD_ADDRESS_RE = re.compile(
+    r"(?:\b(?:purana|old|same|existing)\s+(?:address|pata)\b[^,।]{0,18}\b(?:rehne\s+do|rhne\s+do|rakho|rakhna|fine|ok|keep|same)\b|\b(?:keep|retain)\s+(?:the\s+)?old\s+address\b|पुराना\s*पता\s*(?:ही\s*)?(?:रहने\s*दो|रखो))",
     re.IGNORECASE,
 )
 
@@ -500,7 +514,7 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
     )
     has_night_cue = bool(
         has_midnight_cue
-        or re.search(r"\b(?:night|raat|rat)\b", lower)
+        or re.search(r"\b(?:night|raat|rat|rath)\b", lower)
         or any(tok in normalized for tok in ("रात", "रात्रि", "இரவு"))
     )
     has_noon_cue = bool(
@@ -508,26 +522,65 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
         or any(tok in normalized for tok in ("मध्याह्न", "நண்பகல்"))
     )
 
+    slot_spans: list[tuple[int, int, SlotType]] = []
+    for slot_name, slot_rx in (
+        ("morning", re.compile(r"\b(?:morning|mrng|morn|subah|subhe|subha|subh|savere|svere)\b|सुबह|सवेरे|காலை", re.IGNORECASE)),
+        ("afternoon", re.compile(r"\b(?:afternoon|aftrnoon|aftrnon|dopahar|dopaher|dopher|dophar|dophr|noon|midday)\b|दोपहर|मध्याह्न|மதியம்|நண்பகல்", re.IGNORECASE)),
+        (
+            "evening",
+            re.compile(
+                r"\b(?:evening|evning|evenig|evng|shaam|sham|shaamko|samko)\b"
+                r"|\b(?:office\s+ke\s+baad|after\s+office)\b"
+                r"|\b(?:(?:aaj|aj|kal|kl|parso|prso|sun|sunday|mon|monday|tue|tuesday|wed|wednesday|thu|thursday|fri|friday|sat|saturday)\s+(?:ko\s+)?(?:sam|saam|sm))\b"
+                r"|\b(?:sam|saam|sm)\s+(?:ko|me|mein|m|\d{1,2})\b"
+                r"|शाम|सांझ|ऑफिस के बाद|மாலை",
+                re.IGNORECASE,
+            ),
+        ),
+    ):
+        for m_s in slot_rx.finditer(normalized):
+            slot_spans.append((m_s.start(), m_s.end(), slot_name))
+    if re.search(r"\bafter\s+work\b", lower) and not re.search(r"\bhold\b", lower):
+        m_aw = re.search(r"\bafter\s+work\b", lower)
+        if m_aw:
+            slot_spans.append((m_aw.start(), m_aw.end(), "evening"))
+    m_bj_sam = re.search(r"\d{1,2}(?::\d{2})?\s*(?:baje|bje|बजे)\s*(?:sam|saam)\b", lower)
+    if m_bj_sam:
+        slot_spans.append((m_bj_sam.start(), m_bj_sam.end(), "evening"))
+
+    slot_spans.sort(key=lambda it: it[0])
     explicit_slot: SlotType | None = None
-    if re.search(r"\b(?:morning|mrng|morn|subah|subhe|subha|subh|savere|svere)\b", lower) or any(
-        tok in normalized for tok in ("सुबह", "सवेरे", "காலை")
-    ):
-        explicit_slot = "morning"
-    elif (
-        re.search(r"\b(?:afternoon|aftrnoon|dopahar|dopaher|dopher|dophar|dophr|noon|midday)\b", lower)
-        or any(tok in normalized for tok in ("दोपहर", "मध्याह्न", "மதியம்", "நண்பகல்"))
-    ):
-        explicit_slot = "afternoon"
-    elif (
-        re.search(r"\b(?:evening|evning|evenig|evng|shaam|sham|shaamko|samko)\b", lower)
-        or re.search(r"\b(?:office\s+ke\s+baad|after\s+office)\b", lower)
-        or (re.search(r"\bafter\s+work\b", lower) and not re.search(r"\bhold\b", lower))
-        or re.search(r"\b(?:aaj|aj|kal|kl|parso|prso|sun|sunday|mon|monday|tue|tuesday|wed|wednesday|thu|thursday|fri|friday|sat|saturday)\s+(?:ko\s+)?(?:sam|saam)\b", lower)
-        or re.search(r"\b(?:sam|saam)\s+(?:ko|me|mein|m|\d{1,2})\b", lower)
-        or re.search(r"\d{1,2}(?::\d{2})?\s*(?:baje|bje|बजे)\s*(?:sam|saam)\b", lower)
-        or any(tok in normalized for tok in ("शाम", "सांझ", "ऑफिस के बाद", "மாலை"))
-    ):
-        explicit_slot = "evening"
+    contrast_corrected_slot = False
+    if len(slot_spans) >= 2 and len({it[2] for it in slot_spans}) >= 2:
+        sp1_s, sp1_e, sp1_slot = slot_spans[0]
+        sp2_s, _, sp2_slot = slot_spans[-1]
+        between_slots = lower[sp1_e:sp2_s]
+        if re.search(r"\b(?:or|ya|either)\b|/|या|அல்லது", between_slots) and not re.search(
+            r"\b(?:nahi|nahin|mat|not|wrong|cancel|instead|rather|actually|make\s+it|change\s+to|try)\b|नहीं|मत|வேண்டாம்",
+            between_slots,
+        ):
+            return TimeExtraction(
+                slot=None,
+                explicit_hour_24=None,
+                explicit_minute=0,
+                exact_time_label=None,
+                is_ambiguous_hour=True,
+                is_unsupported_time=False,
+                is_alternative_choice=True,
+            )
+        if (
+            re.search(
+                r"\b(?:nahi|nahin|mat|not|wrong|cancel|instead|rather|actually|make\s+it|change\s+to|try)\b|नहीं|मत|வேண்டாம்",
+                lower,
+            )
+            and sp1_slot != sp2_slot
+        ):
+            explicit_slot = sp2_slot
+            contrast_corrected_slot = True
+        else:
+            explicit_slot = slot_spans[0][2]
+    elif slot_spans:
+        explicit_slot = slot_spans[0][2]
 
     contrast_slot = re.search(
         r"(?:"
@@ -546,6 +599,7 @@ def extract_time_and_slot(text: str) -> TimeExtraction:
             explicit_slot = "afternoon"
         else:
             explicit_slot = "evening"
+    contrast_slot = bool(contrast_slot) or contrast_corrected_slot
 
     # Detect multiple clock expressions (e.g. "kal 9 am nahi 6 pm", "kal 7 pm nahi 9 am", "tomorrow 9 am or 6 pm")
     spans = list(_ALL_CLOCK_SPAN_RE.finditer(lower))
@@ -653,17 +707,40 @@ def _extract_date_resolution(text: str, today_ist: date) -> tuple[date | None, b
             return None, False, True, False, False
 
     dm_match = re.search(
-        r"(?:\b(\d{1,2})\s+(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\b|(\d{1,2})\s+(जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितम्बर|सितंबर|अक्टूबर|नवम्बर|नवंबर|दिसम्बर|दिसंबर))",
+        r"(?:\b(\d{1,2})\s+(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\b"
+        r"|\b(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\s+(\d{1,2})\b"
+        r"|(\d{1,2})\s+(जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितम्बर|सितंबर|अक्टूबर|नवम्बर|नवंबर|दिसम्बर|दिसंबर))",
         lower,
     )
     if dm_match:
-        day_num = int(dm_match.group(1) or dm_match.group(3))
-        month_num = _MONTH_MAP[dm_match.group(2) or dm_match.group(4)]
+        if dm_match.group(1) and dm_match.group(2):
+            day_num = int(dm_match.group(1))
+            month_num = _MONTH_MAP[dm_match.group(2)]
+        elif dm_match.group(3) and dm_match.group(4):
+            month_num = _MONTH_MAP[dm_match.group(3)]
+            day_num = int(dm_match.group(4))
+        else:
+            day_num = int(dm_match.group(5))
+            month_num = _MONTH_MAP[dm_match.group(6)]
         yr = today_ist.year
         if month_num == 1 and today_ist.month == 12:
             yr += 1
         try:
             d = date(yr, month_num, day_num)
+            return d, (d.weekday() == 6 or d < today_ist or d > today_ist + timedelta(days=3)), False, False, False
+        except ValueError:
+            return None, False, True, False, False
+
+    m_tarikh = re.search(r"\b(\d{1,2})\s*(?:tarikh|tareekh|तारीख)\b", lower)
+    if m_tarikh:
+        day_num = int(m_tarikh.group(1))
+        yr, mo = today_ist.year, today_ist.month
+        if day_num < today_ist.day:
+            mo = 1 if mo == 12 else mo + 1
+            if mo == 1:
+                yr += 1
+        try:
+            d = date(yr, mo, day_num)
             return d, (d.weekday() == 6 or d < today_ist or d > today_ist + timedelta(days=3)), False, False, False
         except ValueError:
             return None, False, True, False, False
@@ -690,7 +767,7 @@ def _extract_date_resolution(text: str, today_ist: date) -> tuple[date | None, b
 
     for pat_rel, delta_days in (
         (r"\b(?:day\s+after\s+tomorrow|day\s+after|parso|prso|parson)\b|परसों|நாளை மறுநாள்", 2),
-        (r"\b(?:tomorrow|tommorow|tmmrw|tmrw|tmr|tomorow|kal|kl)\b|कल|நாளை", 1),
+        (r"\b(?:tomorrow|tommorow|tomoro|tmmrw|tmrw|tmr|tomorow|kal|kl)\b|कल|நாளை", 1),
         (r"\b(?:today|tdy|aaj|aj)\b|आज|இன்று", 0),
     ):
         for m_rel in re.finditer(pat_rel, normalized, re.IGNORECASE):
@@ -718,7 +795,7 @@ def _extract_date_resolution(text: str, today_ist: date) -> tuple[date | None, b
         cand = today_ist + timedelta(days=2)
         return cand, (cand.weekday() == 6), False, False, False
 
-    if re.search(r"\b(?:tomorrow|tommorow|tmmrw|tmrw|tmr|tomorow|kal|kl)\b", lower) or any(
+    if re.search(r"\b(?:tomorrow|tommorow|tomoro|tmmrw|tmrw|tmr|tomorow|kal|kl)\b", lower) or any(
         tok in normalized for tok in ("कल", "நாளை")
     ):
         cand = today_ist + timedelta(days=1)
@@ -891,10 +968,13 @@ def run_rules_engine(
         any(marker in lower or marker in text for marker in _ADDRESS_MARKERS)
         or bool(re.search(r"\b(?:st|rd|blk|chawk|chowk|bldg|society)\b", lower))
         or (bool(re.search(r"\bpata\b", lower)) and not _PATA_UNKNOWN_RE.search(lower))
+        or (bool(re.search(r"(?<![\w\u0900-\u097F])पता(?![\w\u0900-\u097F])", text)) and not _PATA_UNKNOWN_RE.search(text))
         or has_structured_pin_address
     )
-    if has_negated_address and not has_six_digit_pin:
+    if (has_negated_address and not has_six_digit_pin) or _KEEP_OLD_ADDRESS_RE.search(text):
         has_addr_marker = False
+        if _KEEP_OLD_ADDRESS_RE.search(text) and pending_action == "address_update":
+            return RuleMatch(intent="request_new_schedule")
 
     if invalid_calendar_date:
         return RuleMatch(intent="invalid_calendar_date")
@@ -982,6 +1062,7 @@ def run_rules_engine(
             has_prepaid=has_prepaid,
             has_addr_marker=has_addr_marker,
             has_negated_cancel=has_negated_cancel,
+            is_ambiguous_hour=time_info.is_ambiguous_hour,
         )
         if decision.category == "HUMAN_REQUEST":
             return RuleMatch(intent="human_request")
