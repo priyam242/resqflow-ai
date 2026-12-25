@@ -19,9 +19,9 @@ Customer Turn -> Safety / STOP / Abuse Guard -> Context State Machine
 See [`ARCHITECTURE.md`](ARCHITECTURE.md) for Mermaid diagrams, conversation state transitions, ORM tables, concurrency controls, and [`docs/discovery.md`](docs/discovery.md) for the two-page pilot framing and Week-One rollout plan.
 
 ## Live Project URL
-- **Production Operations Console & Judge API (`origin/main` at `fa4e210`):** `https://resqflow-ai-hk99.onrender.com`
+- **Production Operations Console & Judge API:** `https://resqflow-ai-hk99.onrender.com`
 - **Public Health Check:** `https://resqflow-ai-hk99.onrender.com/api/health` (`{"status": "ok", "service": "resqflow-ai"}`)
-- **DB Readiness Check (`phase8-3` candidate, not yet deployed to Render):** `GET /api/ready` (`SELECT 1`, returns `503` on DB outage)
+- **DB Readiness Check:** `https://resqflow-ai-hk99.onrender.com/api/ready` (`SELECT 1`, returns `503` on DB outage)
 - **Public Auth Config Status:** `https://resqflow-ai-hk99.onrender.com/api/auth/ops-status`
 
 ## Tech Stack
@@ -115,7 +115,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8000/api/health
   - `evaluation/run_phase8_2d_independent_100.py`: **`104 / 104`** passed (`74` multi-turn, `0` fails, demo parity + outage recovery `true`)
   - `evaluation/run_phase8_3_adversarial_200.py` & `run_phase8_3_fresh_validation.py`: **`198 / 205 (96.59%)`** on untouched frozen adversarial definitions (`0` unauthorized writes) and **`40 / 40 (100.0%)`** on fresh unseen validation (`32` multi-turn, `0` fails)
 - **Full Backend Regression (`pytest -v`):** **`536 passed, 2 skipped`** in isolated SQLite + mocked transport mode; both skipped PostgreSQL migration/concurrency integration tests passed **`2 / 2 (12.27s)`** explicitly against local PostgreSQL 18.7 (**`538 / 538`** verified across SQLite + PostgreSQL 18.7). Frontend TypeScript & Vite build (`npm run build`) passed with `0` errors.
-- **Database Migration & Production Deployment Readiness:** Production startup verifies schema compatibility read-only (`verify_production_schema_compatibility()`, optimized in Phase 8.3 to single-connection PostgreSQL catalog checks + `connect_timeout=10`), so operators must run `.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini upgrade head` against PostgreSQL before deploying Phase 8+ releases to Render. Live production Render cutover of `phase8-3/final-reliability-audit` remains gated behind explicit operator approval.
+- **Database Migration & Production Deployment Readiness:** Production startup verifies schema compatibility read-only (`verify_production_schema_compatibility()`, optimized in Phase 8.3 to single-connection PostgreSQL catalog checks + `connect_timeout=10`), so operators must run `.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini upgrade head` against PostgreSQL when applying schema updates. Neon PostgreSQL is verified at revision `20261224_02` (Phase 8.3 includes zero breaking schema changes).
 
 ## Known Limitations & Remaining Constraints
 - **Background Worker Default Off (`BACKGROUND_WORKER_ENABLED=false`):** In-process polling/reminders start only when `BACKGROUND_WORKER_ENABLED=true` on a single worker (`--workers 1`); free-tier Render services sleep after inactivity, pausing background loops, so 30-minute SLA / 60-minute reminders require an always-on worker or external cron trigger in production.
