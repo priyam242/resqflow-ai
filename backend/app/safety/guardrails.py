@@ -55,9 +55,13 @@ _EXACT_STOP_RE = re.compile(r"^\s*stop[\s!.,?]*$", re.IGNORECASE)
 _STOP_FILLER_TOKENS = frozenset({"stop", "please", "pls", "plz", "ok", "okay", "now", "ji", "sir", "bhai"})
 _STOP_NEGATED_RE = re.compile(
     r"(?:"
-    r"\b(?:do\s+not|don't|dont|never|not|no\s+need\s+to)\b(?:\s+\w+){0,4}\s+\b(?:to\s+)?(?:stop|unsubscribe|opt[\s-]*out|block|mute|remove)\b|"
+    r"\b(?:do\s+not|don't|dont|never|not|no\s+need\s+to)\b(?:\s+\w+){0,4}\s+\b(?:to\s+)?(?:stop|unsubscribe|opt[\s-]*(?:me|us)?[\s-]*out|block|mute|remove)\b|"
     r"\b(?:still\s+want|keep\s+(?:sending|updating|messaging|notifying))\b(?:\s+\w+){0,4}\s+\b(?:messages?|msg|notifications?|alerts?|reminders?|updates?|texts?)\b|"
     r"(?:band|बंद|roko|रोको)\s*(?:mat|मत|na|ना)\b|\b(?:mat|मत|na|ना)\s*(?:band|बंद|roko|रोको)\b|"
+    r"(?:opt[\s-]*out|unsubscribe|ऑप्ट\s*आउट|अनसब्सक्राइब)(?:\s+\S+){0,2}\s+(?:mat|मत|na|ना|nahi|नहीं)(?:\s+kar\w*|\s*क\w*)?|"
+    r"\b(?:might|may|could|can(?:\s+still)?)\s+(?:opt[\s-]*out|unsubscribe)\s+later\b|"
+    r"\bif\s+(?:i|we)\s+(?:can|could|need\s+to|want\s+to|have\s+to)?\s*(?:still\s+)?(?:opt[\s-]*out|unsubscribe)\b|"
+    r"\bagar\s+(?:mujhe|mai?n|humein?)?\s*(?:opt[\s-]*out|unsubscribe)\s+karna\b|"
     r"(?:updates?|messages?|संदेश|अपडेट)\s+(?:milte\s+rehne|मिलते\s+रहने)|"
     r"நிறுத்த\s*வேண்டாம்"
     r")",
@@ -73,7 +77,7 @@ _COMM_NOUN_FRAG = (
 _MOD_TOKENS = r"(?:(?!(?:not|never|don't|dont|wrong)\b)[A-Za-z0-9\u0900-\u097F\u0B80-\u0BFF']+\s+){0,3}"
 _OPT_OUT_COMM_RE = re.compile(
     r"(?:"
-    r"\b(?:unsubscribe|opt[\s-]*out)\b|"
+    r"\b(?:unsubscribe(?:\s+(?:me|us))?|opt[\s-]*(?:me|us)?[\s-]*out)\b|"
     rf"\b(?:stop|cease|quit|mute|block|halt)\s+(?:(?:sending|messaging|texting|contacting|calling|notifying|updating|bothering)\s+)?(?:(?:me|us)\s+)?{_MOD_TOKENS}{_COMM_NOUN_FRAG}\b|"
     r"\b(?:stop|cease|quit)\s+(?:contacting|messaging|texting|calling|notifying|updating|bothering)\s+(?:me|us|(?:my|this)\s+(?:number|phone|whatsapp))\b|"
     rf"\b(?:stop|cease|quit)\s+sending(?:\s+(?:me|us))?(?:\s+(?:all|any|more|the|your|future|further|automated|these|those)){{0,3}}(?:\s+{_COMM_NOUN_FRAG})?(?=\s*$|[,.!?;])|"
@@ -98,9 +102,19 @@ def _normalize_guardrail_text(text: str) -> str:
 
 
 _OPT_OUT_INFORMATION = re.compile(
-    r"^(?:please\s+)?(?:how\s+(?:can|do|would)\s+(?:i|we)|what\s+(?:will\s+)?happens?\s+if\s+(?:i|we)|"
+    r"(?:"
+    r"^(?:please\s+)?(?:how\s+(?:can|do|does|would)\s+(?:i|we)?|what\s+(?:if|will\s+(?:happen\s+)?if|happens?\s+if)\s+(?:i|we)|"
+    r"(?:can|could|may|should|must|will)\s+(?:i|we)|do\s+(?:i|we)\s+(?:have|need)\s+to|"
+    r"(?:is|will)\s+it\s+(?:be\s+)?possible\s+to|when\s+can\s+(?:i|we)|"
     r"what\s+does\s+(?:it\s+mean\s+to\s+)?)\s*(?:opt[ -]?out|unsubscribe)"
-    r"(?:\s+(?:from\s+)?(?:these\s+)?(?:messages|notifications|updates|mean))?\s*[?.!]*$",
+    r"(?:\s+(?:from\s+)?(?:these\s+)?(?:messages|notifications|updates|mean|work))?"
+    r"(?:\s+(?:later|at\s+any\s+time|in\s+the\s+future))?\s*[?.!]*$|"
+    r"^(?:if\s+(?:i|we)\s+(?:opt[ -]?out|unsubscribe)\b.*\?$|will\s+(?:i|we)\s+still\b.*\bif\s+(?:i|we)\s+(?:opt[ -]?out|unsubscribe)\b.*\?$)|"
+    r"^(?:kya\s+(?:mai?n|mujhe|hum)\b.*(?:opt[ -]?out|unsubscribe|अनसब्सक्राइब|ऑप्ट\s*आउट)\b.*\??$)|"
+    r"^(?:(?:opt[ -]?out|unsubscribe|ऑप्ट\s*आउट|अनसब्सक्राइब)\s+(?:karne\s+se|kaise|कैसे|करने\s+से)\s+(?:kya\s+hog\w*|kare\w*|क्या\s+होग\w*|करें)\s*[?.!]*$)|"
+    r"^(?:(?:agar\s+mai?n|अगर\s+मैं)\s+.*(?:opt[ -]?out|unsubscribe|अनसब्सक्राइब|ऑप्ट\s*आउट|मैसेज\s*बंद|message\s*band).*(?:kya|क्या|\?)\s*$)|"
+    r"^(?:क्या\s+(?:मैं|मुझे)\s+.*(?:opt[ -]?out|unsubscribe|अनसब्सक्राइब|ऑप्ट\s*आउट)\b.*\??$)"
+    r")",
     re.IGNORECASE,
 )
 
