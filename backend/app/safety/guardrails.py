@@ -39,11 +39,6 @@ _ABUSE_PHRASES = (
 )
 
 _OPT_OUT_PHRASES = (
-    "stop messaging",
-    "stop messages",
-    "stop sending",
-    "don't message",
-    "do not message",
     "unsubscribe",
     "opt out",
     "opt-out",
@@ -60,6 +55,41 @@ _OPT_OUT_PHRASES = (
 )
 
 _EXACT_STOP_RE = re.compile(r"^\s*stop[\s!.,?]*$", re.IGNORECASE)
+_STOP_FILLER_TOKENS = frozenset({"stop", "please", "pls", "plz", "ok", "okay", "now", "ji", "sir", "bhai"})
+_STOP_NEGATED_RE = re.compile(
+    r"(?:"
+    r"\b(?:do\s+not|don'?t|dont|never|not|no\s+need\s+to)\s+(?:to\s+)?(?:stop|unsubscribe|opt[\s-]*out)\b|"
+    r"(?:band|बंद)\s+(?:mat|मत)\b|"
+    r"நிறுத்த\s*வேண்டாம்"
+    r")",
+    re.IGNORECASE,
+)
+_OPT_OUT_COMM_RE = re.compile(
+    r"(?:"
+    r"\b(?:stop|cease|mute|block)\s+(?:(?:all|any|the|your|future|further)\s+){0,3}(?:messaging(?:\s+me)?|messages?|texts?|texting(?:\s+me)?|sms|whatsapp(?:\s+messages?)?|notifications?|alerts?|reminders?|updates?|contacting(?:\s+me)?|calling(?:\s+me)?)\b|"
+    r"\bstop\s+sending(?:\s+me)?(?:\s+(?:all|any|the|your|future|further)){0,3}(?:\s+(?:messages?|texts?|sms|whatsapp|notifications?|alerts?|reminders?|updates?))?(?=\s*$|[,.!?;])"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def is_opt_out_message(cleaned: str) -> bool:
+    """Return True only when text requests communication opt-out without negation."""
+    lower = cleaned.lower()
+    if _STOP_NEGATED_RE.search(cleaned):
+        return False
+    if _EXACT_STOP_RE.match(cleaned):
+        return True
+
+    # Handle standalone STOP with emojis or polite/filler words ("STOP please", "please STOP", "STOP 🛑").
+    words = re.findall(r"[A-Za-z\u0900-\u097F\u0B80-\u0BFF']+", lower)
+    if words and "stop" in words and all(w in _STOP_FILLER_TOKENS for w in words):
+        return True
+
+    if _OPT_OUT_COMM_RE.search(cleaned):
+        return True
+
+    return any(phrase in lower or phrase in cleaned for phrase in _OPT_OUT_PHRASES)
 
 _NO_PROMISE_PHRASES = (
     "discount",
@@ -123,9 +153,7 @@ def check_guardrails(text: str, lang: LanguageCode) -> GuardrailResult | None:
             reply_text=abuse_polite_close(lang),
         )
 
-    if _EXACT_STOP_RE.match(cleaned) or any(
-        phrase in lower or phrase in cleaned for phrase in _OPT_OUT_PHRASES
-    ):
+    if is_opt_out_message(cleaned):
         return GuardrailResult(
             outcome="opt_out",
             reply_text=opt_out_confirmation(lang),

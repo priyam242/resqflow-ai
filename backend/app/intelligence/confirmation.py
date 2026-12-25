@@ -210,10 +210,32 @@ _CONTRASTIVE_RE = re.compile(
 
 _HUMAN_REQUEST_RE = re.compile(
     r"(?:"
-    r"\b(?:talk\s+to\s+(?:a\s+)?(?:human|agent|person|executive|representative|supervisor)|transfer\s+me\s+to\s+(?:a\s+)?(?:human|agent|person|supervisor|representative)|human\s+(?:agent|help|support|supervisor)|customer\s+care|agent\s+se\s+baat|operator\s+se\s+baat|(?:kisi\s+)?insaan\s+se\s+baat(?:\s+karni\s+hai)?|human\s+se\s+baat(?:\s+karni\s+hai)?)\b|"
-    r"कस्टमर\s*केयर|एजेंट\s*से\s*बात|(?:किसी\s+)?इंसान\s*से\s*बात|मानव\s*सहायता|"
-    r"மனித\s*உதவி|ஏஜென்ட்"
+    r"\b(?:talk|speak|chat|connect(?:\s+me)?|transfer(?:\s+me)?|forward|hand\s*(?:me\s+)?over|escalate|put\s+me\s+through)\s+(?:to|with)\s+(?:a\s+|an\s+|the\s+|some\s+|any\s+|live\s+|real\s+)?(?:human(?:\s+agent|\s+person)?|agent|real\s+person|person|representative|executive|supervisor|manager|support|customer\s+care|someone|somebody)\b|"
+    r"\b(?:human\s+(?:agent|help|support|supervisor|representative|executive)|live\s+(?:agent|person|human|support)|real\s+(?:person|human)|customer\s+(?:care|service|support)|agent\s+please|connect\s+(?:to\s+)?(?:human|agent|support))\b|"
+    r"\b(?:(?:agent|operator|customer\s+care|support|(?:kisi\s+)?(?:insaan|insan|aadmi|admi)|human)\s+se\s+(?:baat|bat|connect)|(?:kisi\s+)?(?:insaan|insan|aadmi|admi)\s+se\s+(?:connect|baat|bat)(?:\s+kar\w*)?|(?:human|agent|insaan|insan|aadmi|admi)\s+(?:ko\s+)?connect\s+kar\w*|(?:agent|human|customer\s+care)\s+(?:chahiye|bulao|connect\s+kar\w*))\b|"
+    r"कस्टमर\s*केयर|एजेंट\s*(?:से\s*बात|से\s*कनेक्ट|चाहिए)|(?:किसी\s+)?(?:इंसान|आदमी|व्यक्ति)\s*(?:से\s*(?:बात|कनेक्ट)|को\s*जोड़)|मानव\s*(?:सहायता|एजेंट)|सुपरवाइजर|"
+    r"மனித\s*(?:உதவி|ஏஜென்ட்)|ஏஜென்[ட்].*?(?:பேச|$)|ஏஜென்ட(?:ிடம்|ுடன்)?\s*பேச|கஸ்டமர்\s*கேர்|நபரிடம்\s*பேச|மனிதரிடம்\s*பேச"
     r")",
+    re.IGNORECASE,
+)
+
+_HUMAN_CLAUSE_SPLIT_RE = re.compile(
+    r"[,;।.!?]+|\b(?:but|however|instead|though|lekin|par|magar)\b|पर|लेकिन|मगर|ஆனால்",
+    re.IGNORECASE,
+)
+
+_HUMAN_NEGATION_RE = re.compile(
+    r"(?:"
+    r"\b(?:no|not|dont|don't|do\s+not|never|no\s+need(?:\s+to)?|dont\s+need|don't\s+need|do\s+not\s+need|dont\s+want|don't\s+want|do\s+not\s+want|avoid|without|stop)\b|"
+    r"\b(?:nahi|nahin|na|mat|zaroorat\s+nahi|jarurat\s+nahi|vendam|venda|venam|thevai\s*illai|thevaiyillai)\b|"
+    r"नहीं|मत|ज़रूरत\s*नहीं|जरूरत\s*नहीं|बगैर|"
+    r"வேண்டாம்|இல்லை|தேவையில்லை"
+    r")",
+    re.IGNORECASE,
+)
+
+_BOT_CONTRAST_PREFIX_RE = re.compile(
+    r"(?:\b(?:no|not)\s+(?:a\s+)?(?:bot|ai|automated)\b|(?:bot|ai)\s+se\s+(?:nahi|nahin))",
     re.IGNORECASE,
 )
 
@@ -269,9 +291,27 @@ def strip_edge_fillers(norm_text: str) -> str:
     return " ".join(tokens)
 
 
+def has_negated_human_mention(text: str) -> bool:
+    """Return True when customer mentions human/agent only to decline transfer."""
+    nfc = unicodedata.normalize("NFC", text or "")
+    if not _HUMAN_REQUEST_RE.search(nfc):
+        return False
+    return not is_human_request(nfc)
+
+
 def is_human_request(text: str) -> bool:
-    """Return True if customer explicitly asks for human operator escalation."""
-    return bool(_HUMAN_REQUEST_RE.search(unicodedata.normalize("NFC", text or "")))
+    """Return True if at least one un-negated clause requests human operator escalation."""
+    nfc = unicodedata.normalize("NFC", text or "")
+    if not _HUMAN_REQUEST_RE.search(nfc):
+        return False
+    clauses = [c.strip() for c in _HUMAN_CLAUSE_SPLIT_RE.split(nfc) if c and c.strip()]
+    for clause in clauses:
+        if not _HUMAN_REQUEST_RE.search(clause):
+            continue
+        cleaned_clause = _BOT_CONTRAST_PREFIX_RE.sub("", clause)
+        if not _HUMAN_NEGATION_RE.search(cleaned_clause):
+            return True
+    return False
 
 
 def classify_confirmation_reply(
@@ -311,8 +351,8 @@ def classify_confirmation_reply(
         )
 
     # Negated cancellation ("Don't cancel my order", "Cancel nahi karna", "कैंसिल नहीं करना"):
-    # Rejects pending RTO, or asks clarification safely for other pending actions.
-    if has_negated_cancel:
+    # Rejects pending RTO, or asks clarification safely for other pending actions when no replacement date/slot was supplied.
+    if has_negated_cancel and extracted_slot is None and extracted_date is None:
         if pending_action == "rto":
             return ConfirmationDecision(
                 category="NEGATIVE",
@@ -325,6 +365,14 @@ def classify_confirmation_reply(
             normalized_text=norm,
             has_question_mark=has_q,
             reason="negated_cancel_without_rto",
+        )
+
+    if has_negated_human_mention(text) and extracted_slot is None and extracted_date is None and not has_rto and not has_prepaid and not has_addr_marker:
+        return ConfirmationDecision(
+            category="AMBIGUOUS",
+            normalized_text=norm,
+            has_question_mark=has_q,
+            reason="negated_human_transfer_clarify",
         )
 
     # Explicit uncertainty or deferral ("wait", "ruko", "maybe later", "अभी पक्का नहीं है", "நிச்சயமில்லை").

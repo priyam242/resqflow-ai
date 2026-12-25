@@ -261,7 +261,7 @@ _ALLOWLISTED_CUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _NEGATION_CUE_RE = re.compile(
-    r"(?i)(?:\b(?:not|no|don't|dont|never|cannot|can't|cant|won't|wont|mat|nahi|nahin)\b|नहीं|मत|இல்லை|வேண்டாம்|அனுப்பாதீர்கள்)"
+    r"(?i)(?:\b(?:not|no|don't|dont|never|cannot|can't|cant|won't|wont|mat|nahi|nahin|stop|wrong|avoid|refuse|decline)\b|नहीं|मत|இல்லை|வேண்டாம்|அனுப்பாதீர்கள்)"
 )
 _UNCERTAINTY_CUE_RE = re.compile(
     r"(?i)(?:\b(?:maybe|perhaps|might|unsure|not\s+sure|confused|shayad|pata\s+nahi)\b|शायद|पता नहीं|நிச்சயமில்லை)"
