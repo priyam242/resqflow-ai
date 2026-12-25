@@ -79,8 +79,9 @@ _META_STOP_OR_NEGATED_ACTION_RE = re.compile(
 )
 
 _POSITIVE_OBJECT_RTO_RE = re.compile(
-    r"\b(?:(?:c|k)ancel|return)\s+(?:this\s+|the\s+|my\s+)?(?:order|parcel|shipment|package|delivery|item|product)(?:\s+back)?\b"
-    r"|\b(?:order|parcel|shipment)\s+(?:c|k)ancel\b.{0,24}\breturn\b",
+    r"\b(?:(?:c|k)ancel|return|refus(?:e|ed|ing))\s+(?:this\s+|the\s+|my\s+)?(?:order|parcel|shipment|package|delivery|item|product)(?:\s+back)?\b"
+    r"|\b(?:order|parcel|shipment)\s+(?:c|k)ancel\b.{0,24}\breturn\b"
+    r"|\b(?:order|parcel|shipment)\s+வேண்டாம்",
     re.IGNORECASE,
 )
 
@@ -231,6 +232,7 @@ _PREPAID_PHRASES = (
     "प्रीपेड",
     "ऑनलाइन भुगतान",
     "ऑनलाइन पे",
+    "ऑनलाइन लिंक",
     "यूपीआई",
     "भुगतान",
     "पेमेंट लिंक",
@@ -293,6 +295,7 @@ _LEADING_ADDR_PREFIX_RE = re.compile(
     r"full address\s*:?|"
     r"house no(?:\.| number)? is missing\.?|"
     r"address galat hai\.?|"
+    r"pata galat hai\.?|"
     r"ghar ka number missing tha\.?|"
     r"mera address(?: hai)?|"
     r"nava? address|"
@@ -925,10 +928,10 @@ def _extract_structured_address(text: str, default_city: str | None) -> dict[str
 
     line1 = re.sub(r"\s{2,}", " ", working).strip(" ,.-।")
     if re.fullmatch(
-        r"(?:address\s+change|change\s+address|update\s+address|new\s+address|naya\s+address|naya\s+pata|pata\s+change|address|முகவரி\s*மாற்றம்|முகவரி|पता\s*बदल(?:ना\s*है|ें)?|नया\s*पता)",
+        r"(?:(?:only|just|sirf|keval|केवल)\s+)*(?:address\s+change|change\s+address|update\s+address|new\s+address|naya\s+address|naya\s+pata|pata\s+change|address|முகவரி\s*மாற்றம்|முகவரி|पता\s*बदल(?:ना\s*है|ें)?|नया\s*पता)(?:\s+(?:only|just|sirf|hai|है))?",
         line1,
         re.IGNORECASE,
-    ):
+    ) or re.fullmatch(r"(?:only|just|sirf|hai|है|pata|address)", line1, re.IGNORECASE):
         line1 = ""
     return {
         "line1": line1,
@@ -984,6 +987,8 @@ def run_rules_engine(
         last_d, _, _, _, _ = _extract_date_resolution(last_clause, reference_today)
         last_t = extract_time_and_slot(last_clause)
         if (last_d is not None or last_t.slot is not None) and not _DELIVERY_NEGATION_RE.search(last_clause):
+            has_negated_delivery = False
+        elif (has_contrastive_day or has_contrastive_slot) and not _DELIVERY_NEGATION_RE.search(last_clause):
             has_negated_delivery = False
         else:
             has_negated_delivery = bool(_DELIVERY_NEGATION_RE.search(text)) and not has_contrastive_day and not has_contrastive_slot

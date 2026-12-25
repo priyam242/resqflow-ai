@@ -267,9 +267,10 @@ def test_judge_eval_contract_full_regression(monkeypatch) -> None:
 
 
 def test_maintenance_cron_workflow_cold_start_warmup_and_single_post() -> None:
-    """Verify maintenance_cron.yml allows >=120s cold-start GET warmup and sends POST once."""
+    """Verify maintenance_cron.yml allows >=215s cold-start GET warmup and sends POST once."""
     wf = (REPO_ROOT / ".github" / "workflows" / "maintenance_cron.yml").read_text(encoding="utf-8")
-    assert "for attempt in 1 2 3 4 5 6 7 8 9 10 11 12;" in wf
+    assert "BACKOFFS=" in wf
+    assert "for WAIT_SEC in $BACKOFFS;" in wf
     assert 'cron: "*/15 * * * *"' in wf
     assert "workflow_dispatch:" in wf
     assert '-X POST "$TARGET_URL"' in wf

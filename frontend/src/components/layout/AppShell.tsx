@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Cpu,
+  Info,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -57,6 +58,7 @@ interface AppShellProps {
   onChangeTheme: (pref: ThemePreference) => void;
   scopeNotice: string;
   demoMode?: boolean;
+  lockViewportHeight?: boolean;
   headerActions?: React.ReactNode;
   children: React.ReactNode;
 }
@@ -73,11 +75,13 @@ export const AppShell: React.FC<AppShellProps> = ({
   onChangeTheme,
   scopeNotice,
   demoMode = false,
+  lockViewportHeight = false,
   headerActions,
   children,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [scopeDetailsOpen, setScopeDetailsOpen] = useState(false);
   const currentMeta = NAV_ITEMS.find((n) => n.id === activePage) || NAV_ITEMS[0];
 
   const handleNavClick = (id: NavSection) => {
@@ -86,81 +90,114 @@ export const AppShell: React.FC<AppShellProps> = ({
   };
 
   const SidebarBody = ({ isMobile = false }: { isMobile?: boolean }) => (
-    <div className="flex h-full flex-col justify-between">
-      <div>
-        <div className="flex h-14 items-center justify-between border-b border-slate-200 px-3.5 dark:border-slate-800">
-          <BrandLockup collapsed={collapsed && !isMobile} />
-          {!isMobile ? (
-            <button
-              type="button"
-              onClick={() => setCollapsed((prev) => !prev)}
-              className="hidden rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 lg:inline-flex"
-              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-              title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            >
-              {collapsed ? (
-                <ChevronRight className="h-4 w-4" />
-              ) : (
-                <ChevronLeft className="h-4 w-4" />
-              )}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setMobileOpen(false)}
-              className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-              aria-label="Close navigation menu"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
-        </div>
-
-        <nav className="space-y-1 p-2.5" aria-label="Primary navigation">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activePage === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleNavClick(item.id)}
-                title={collapsed && !isMobile ? item.label : undefined}
-                aria-current={active ? "page" : undefined}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-                  active
-                    ? "bg-slate-900 text-white shadow-sm dark:bg-indigo-600 dark:text-white dark:ring-1 dark:ring-indigo-400/50"
-                    : "text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white"
-                } ${collapsed && !isMobile ? "justify-center px-2" : ""}`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                {(!collapsed || isMobile) && <span className="truncate">{item.label}</span>}
-              </button>
-            );
-          })}
-        </nav>
+    <div className="flex h-full min-h-0 flex-col">
+      {/* Top: Brand Lockup & Collapse Toggle */}
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 px-3.5 dark:border-slate-800">
+        <BrandLockup collapsed={collapsed && !isMobile} />
+        {!isMobile ? (
+          <button
+            type="button"
+            onClick={() => setCollapsed((prev) => !prev)}
+            className="hidden rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:hover:bg-slate-800 dark:hover:text-slate-200 lg:inline-flex"
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          >
+            {collapsed ? (
+              <ChevronRight className="h-4 w-4" />
+            ) : (
+              <ChevronLeft className="h-4 w-4" />
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setMobileOpen(false)}
+            className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            aria-label="Close navigation menu"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
-      <div className="space-y-2.5 border-t border-slate-200 p-3 dark:border-slate-800">
-        {(!collapsed || isMobile) && (
-          <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800/85">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-800 dark:text-white">
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span className="truncate">
-                {demoMode ? "Sandbox Demo Mode" : "Operator Access"}
-              </span>
+      {/* Middle: Primary Navigation (scrolls independently only when screen is short) */}
+      <nav
+        className="rq-scroll min-h-0 flex-1 space-y-1 overflow-y-auto p-2.5"
+        aria-label="Primary navigation"
+      >
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = activePage === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleNavClick(item.id)}
+              title={collapsed && !isMobile ? item.label : undefined}
+              aria-current={active ? "page" : undefined}
+              className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                active
+                  ? "bg-slate-900 text-white shadow-sm dark:bg-indigo-600 dark:text-white dark:ring-1 dark:ring-indigo-400/50"
+                  : "text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white"
+              } ${collapsed && !isMobile ? "justify-center px-2" : ""}`}
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              {(!collapsed || isMobile) && <span className="truncate">{item.label}</span>}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Bottom: Compact Account Strip, Segmented Theme Switcher, and Sign Out */}
+      <div
+        data-testid="sidebar-footer"
+        className="shrink-0 space-y-2 border-t border-slate-200 bg-white/95 p-2.5 dark:border-slate-800 dark:bg-[#0F172A]/95"
+      >
+        {!collapsed || isMobile ? (
+          <div className="rounded-lg border border-slate-200/90 bg-slate-50/90 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-800/60">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                </span>
+                <div className="min-w-0">
+                  <div className="truncate text-[11px] font-semibold leading-tight text-slate-900 dark:text-white">
+                    {demoMode ? "Sandbox Demo" : "Operator Access"}
+                  </div>
+                  <div className="truncate text-[10px] leading-tight text-slate-500 dark:text-slate-400">
+                    {demoMode ? "Isolated Synthetic Mode" : "Global Admin Console"}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScopeDetailsOpen((prev) => !prev)}
+                aria-expanded={scopeDetailsOpen}
+                aria-label="Show access scope details"
+                title={scopeNotice}
+                className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+              >
+                <Info className="h-3.5 w-3.5" />
+              </button>
             </div>
-            <p className="mt-0.5 text-[11px] leading-4 text-slate-600 dark:text-slate-300">
-              {demoMode
-                ? "Isolated synthetic showcase. Zero production DB or live TMS calls."
-                : scopeNotice}
-            </p>
+            {scopeDetailsOpen && (
+              <p className="mt-1.5 border-t border-slate-200/80 pt-1.5 text-[10px] leading-4 text-slate-600 dark:border-slate-700 dark:text-slate-300">
+                {scopeNotice}
+              </p>
+            )}
+          </div>
+        ) : (
+          <div
+            title={`${demoMode ? "Sandbox Demo" : "Global Admin Console"}: ${scopeNotice}`}
+            className="flex items-center justify-center rounded-lg border border-slate-200/80 bg-slate-50 py-1.5 text-emerald-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-emerald-400"
+          >
+            <ShieldCheck className="h-4 w-4" />
           </div>
         )}
 
         <div
-          className={`flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-800/85 ${
-            collapsed && !isMobile ? "flex-col gap-0.5" : "justify-between"
+          className={`rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-800/85 ${
+            collapsed && !isMobile ? "flex flex-col gap-0.5" : "grid grid-cols-3 gap-0.5"
           }`}
           role="group"
           aria-label="Theme switcher"
@@ -181,7 +218,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 title={`Theme: ${lbl}`}
                 aria-label={`Set ${lbl} theme`}
                 aria-pressed={active}
-                className={`flex flex-1 items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                className={`flex h-7 items-center justify-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                   active
                     ? "bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white"
                     : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
@@ -197,12 +234,14 @@ export const AppShell: React.FC<AppShellProps> = ({
         <button
           type="button"
           onClick={onSignOut}
+          data-testid="sidebar-signout-btn"
           title={demoMode ? "Exit Demo" : "Sign Out"}
-          className={`flex w-full items-center gap-2 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 ${
-            collapsed && !isMobile ? "justify-center px-2" : ""
+          aria-label={demoMode ? "Exit Demo" : "Sign Out"}
+          className={`flex min-h-[42px] w-full items-center gap-2 rounded-lg border border-red-200/80 bg-red-50/40 px-3 py-2 text-xs font-semibold text-red-700 transition hover:border-red-300 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 dark:border-red-900/50 dark:bg-red-950/20 dark:text-red-300 dark:hover:border-red-800/80 dark:hover:bg-red-950/45 ${
+            collapsed && !isMobile ? "justify-center px-2" : "justify-center"
           }`}
         >
-          <LogOut className="h-3.5 w-3.5 shrink-0" />
+          <LogOut className="h-4 w-4 shrink-0" />
           {(!collapsed || isMobile) && <span>{demoMode ? "Exit Demo" : "Sign Out"}</span>}
         </button>
       </div>
@@ -210,16 +249,19 @@ export const AppShell: React.FC<AppShellProps> = ({
   );
 
   return (
-    <div className="flex min-h-screen w-full overflow-x-hidden bg-[#F8FAFC] text-[#0F172A] dark:bg-[#0B1120] dark:text-slate-100">
-      {/* Desktop Sidebar */}
+    <div
+      className={`flex w-full overflow-x-clip bg-[#F8FAFC] text-[#0F172A] dark:bg-[#0B1120] dark:text-slate-100 ${
+        lockViewportHeight ? "h-dvh overflow-hidden" : "min-h-dvh lg:h-dvh lg:overflow-hidden"
+      }`}
+    >
+      {/* Desktop Sidebar (viewport-height anchored across every route) */}
       <aside
-        className={`hidden shrink-0 border-r border-slate-200 bg-white transition-all duration-150 dark:border-slate-800 dark:bg-[#0F172A] lg:block ${
+        data-testid="desktop-sidebar"
+        className={`hidden shrink-0 border-r border-slate-200 bg-white transition-all duration-150 dark:border-slate-800 dark:bg-[#0F172A] lg:flex lg:h-full lg:flex-col ${
           collapsed ? "w-[68px]" : "w-60"
         }`}
       >
-        <div className="sticky top-0 h-screen">
-          <SidebarBody />
-        </div>
+        <SidebarBody />
       </aside>
 
       {/* Mobile Drawer */}
@@ -236,8 +278,12 @@ export const AppShell: React.FC<AppShellProps> = ({
       )}
 
       {/* Main Content Column */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95 sm:px-5">
+      <div
+        className={`flex min-w-0 flex-1 flex-col ${
+          lockViewportHeight ? "h-full min-h-0" : "lg:h-full lg:min-h-0"
+        }`}
+      >
+        <header className="sticky top-0 z-30 shrink-0 border-b border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95 sm:px-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2.5">
               <button
@@ -291,7 +337,16 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
         </header>
 
-        <main className="min-w-0 flex-1 p-3 sm:p-5">{children}</main>
+        <main
+          data-testid="main-scroll-container"
+          className={
+            lockViewportHeight
+              ? "flex min-h-0 flex-1 flex-col overflow-hidden p-2.5 sm:p-4"
+              : "rq-scroll min-w-0 flex-1 overflow-y-auto p-3 sm:p-5 lg:min-h-0"
+          }
+        >
+          {children}
+        </main>
       </div>
     </div>
   );

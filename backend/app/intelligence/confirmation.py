@@ -152,10 +152,10 @@ _AFFIRMATIVE_EXACT: frozenset[str] = frozenset(
 
 _AFFIRMATIVE_PATTERNS = (
     re.compile(
-        r"^(?:yes|yeah|yep|ok|okay|sure)(?:\s+(?:please|confirm(?:ed)?(?:\s+(?:it|cancel|cancellation|rto|prepaid|reattempt|address))?|go\s+ahead|schedule\s+it|switch\s+it|mark\s+rto|cancel(?:\s+(?:it|the\s+order))?|do\s+it|proceed))+$"
+        r"^(?:yes|yeah|yep|ok|okay|sure|confirm(?:ed)?)(?:\s+(?:please|confirm(?:ed)?(?:\s+(?:it|cancel|cancellation|rto|prepaid|reattempt|address))?|go\s+ahead|schedule\s+it|switch\s+it|send(?:\s+(?:the\s+)?link)?|mark\s+rto|cancel(?:\s+(?:it|the\s+order))?|do\s+it|proceed))+$"
     ),
-    re.compile(r"^(?:ji\s+)?(?:haan|haa|han)(?:\s+(?:bhai|ji|pakka|confirm(?:ed)?|theek\s+hai|yahi\s+sahi\s+hai|kar\s+do|kr\s+do|kardo|krdo|bhej\s+do|kar\s+dijiye))+$"),
-    re.compile(r"^(?:जी\s+)?(?:हाँ|हां|ठीक\s+है)?(?:\s*(?:पक्का|कन्फर्म|शेड्यूल|बिल्कुल|यही\s+सही))?\s*(?:कर\s*दो|करो|कर\s*दीजिए|कर\s*दें|भेज\s*दो)$"),
+    re.compile(r"^(?:ji\s+)?(?:haan|haa|han)(?:\s+(?:bhai|ji|bilkul|pakka|confirm(?:ed)?|theek\s+hai|yahi\s+sahi\s+hai|kar\s+do|kr\s+do|kardo|krdo|bhej\s+do|bhejo|kar\s+dijiye))+$"),
+    re.compile(r"^(?:जी\s+)?(?:हाँ|हां|ठीक\s+है)?(?:\s*(?:ठीक\s+है|पक्का|कन्फर्म|शेड्यूल|बिल्कुल|यही\s+सही))*\s*(?:कर\s*दो|करो|कर\s*दीजिए|कर\s*दें|भेज\s*दो)$"),
     re.compile(r"^(?:जी\s+)?(?:हाँ|हां|बिल्कुल)\s+(?:पक्का|कन्फर्म|ठीक\s+है)$"),
     re.compile(r"^(?:ஆம்|ஆமாம்|சரி)(?:\s+(?:செய்யுங்கள்|பண்ணுங்க|உறுதி\s*செய்கிறேன்))$"),
 )
@@ -423,7 +423,7 @@ def classify_confirmation_reply(
     # Do NOT treat leading "Wait no, deliver tomorrow afternoon instead" as pure hesitation when
     # a concrete non-uncertain replacement action/date/slot was provided!
     if (extracted_slot is None and extracted_date is None
-            and re.search(r"\bbaad\s+mei?n?\s+(?:dekhna|dekhenge|sochenge|bataunga|bataungi)\b", norm)):
+            and re.search(r"(?:\bbaad\s+mei?n?\s+(?:dekhna|dekhenge|sochenge|bataunga|bataungi)\b|सोच\s*(?:के|कर)\s*बताऊं?गा|बताऊंगी)", text)):
         return ConfirmationDecision(
             category="NEGATIVE", normalized_text=norm, has_question_mark=has_q,
             reason="customer_postponed_decision",
@@ -518,22 +518,31 @@ def classify_confirmation_reply(
             # If negative/contrastive rejects date/slot WITHOUT giving a valid replacement, require fresh schedule!
             # Example: "Yes but not tomorrow", "Haan lekin kal nahi", "हाँ, लेकिन शाम को नहीं।", "நாளை வேண்டாம்"
             # Wait: distinguish "No, I meant evening" (positive slot override) vs "हाँ, लेकिन शाम को नहीं।" (negated slot)!
-            if has_neg and extracted_slot is not None and re.search(
-                r"(?:morning|afternoon|evening|subah|subhe|subha|dopahar|dopher|shaam|sham|sam|सुबह|दोपहर|शाम|காலை|மதியம்|மாலை)\s*(?:ko|mein|me|को|में)?\s*(?:nahi|nahin|mat|नहीं|मत|வேண்டாம்)",
-                text,
-                re.IGNORECASE,
-            ) and not re.search(
-                r"(?:nahi|nahin|not|नहीं)\s*[, ]*(?:morning|afternoon|evening|subah|subhe|subha|dopahar|dopher|shaam|sham|sam|सुबह|दोपहर|शाम)",
-                text,
-                re.IGNORECASE,
-            ):
-                return ConfirmationDecision(
-                    category="CORRECTION",
-                    normalized_text=norm,
-                    has_question_mark=has_q,
-                    needs_new_schedule=True,
-                    reason="rejected_slot_needs_new_schedule",
+            if has_neg and extracted_slot is not None:
+                neg_slot_match = re.search(
+                    r"(morning|afternoon|evening|subah|subhe|subha|dopahar|dopher|shaam|sham|sam|सुबह|दोपहर|शाम|காலை|மதியம்|மாலை)\s*(?:ko|mein|me|को|में)?\s*(?:nahi|nahin|mat|नहीं|मत|வேண்டாம்)",
+                    text,
+                    re.IGNORECASE,
                 )
+                neg_slot_tok = (neg_slot_match.group(1).lower() if neg_slot_match else "")
+                neg_slot_norm = (
+                    "morning" if neg_slot_tok in {"morning", "subah", "subhe", "subha", "सुबह", "காலை"}
+                    else ("afternoon" if neg_slot_tok in {"afternoon", "dopahar", "dopher", "दोपहर", "மதியம்"}
+                          else ("evening" if neg_slot_tok else ""))
+                )
+                # Reject pending slot ONLY when customer negated that same slot without providing a different replacement slot afterwards.
+                if neg_slot_match and neg_slot_norm == extracted_slot and not re.search(
+                    r"(?:nahi|nahin|not|नहीं)\s*[^,।]{0,16}(?:morning|afternoon|evening|subah|subhe|subha|dopahar|dopher|shaam|sham|sam|सुबह|दोपहर|शाम)",
+                    text,
+                    re.IGNORECASE,
+                ):
+                    return ConfirmationDecision(
+                        category="CORRECTION",
+                        normalized_text=norm,
+                        has_question_mark=has_q,
+                        needs_new_schedule=True,
+                        reason="rejected_slot_needs_new_schedule",
+                    )
             if has_neg and extracted_date is None and extracted_slot is not None:
                 # Check if slot came from contrastive rejection like "shyam ko nahi" vs "shaam nahi subah"
                 if re.search(
@@ -566,13 +575,18 @@ def classify_confirmation_reply(
                 text,
                 re.IGNORECASE,
             ):
+                # Do not misclassify leading "Wait no tomorrow afternoon" as rejecting tomorrow when it explicitly gives a replacement slot.
+                leading_wait_no_replacement = bool(
+                    extracted_slot is not None
+                    and re.match(r"^(?:wait\s+)?no\s+(?:today|tomorrow)\s+(?:morning|afternoon|evening)\b", norm)
+                )
                 # Check whether a replacement day appeared AFTER negating an earlier day ("aaj nahi kal").
                 after_neg = re.search(
                     r"\b(?:aaj|aj|today|kal|kl|tomorrow)\b[^,।]{0,12}\b(?:nahi|nahin|mat|not)\s+(?:kal|kl|parso|prso|tomorrow|day\s+after)",
                     text,
                     re.IGNORECASE,
                 )
-                if not after_neg:
+                if not after_neg and not leading_wait_no_replacement:
                     return ConfirmationDecision(
                         category="CORRECTION",
                         normalized_text=norm,
@@ -688,7 +702,7 @@ def classify_confirmation_reply(
 
     if pending_action == "rto" and (
         re.match(
-            r"^(?:yes|yeah|yep|ok|okay|sure|haan|haa|han|ji)(?:\s+(?:cancel(?:\s+kar\s*do)?|rto))+$",
+            r"^(?:yes|yeah|yep|ok|okay|sure|confirm|haan|haa|han|ji)(?:\s+(?:cancel(?:\s+kar\s*do)?|rto))+$",
             core,
         )
         or re.match(

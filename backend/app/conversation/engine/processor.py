@@ -377,9 +377,9 @@ def process_turn(
             decision_source=res_source,
         )
 
-    # After an explicit deferral or preference question, require restating delivery details.
+    # After an explicit deferral or preference question, require restating details/consent across ALL action types.
     prop = ctx.current_proposal
-    if stage == ConversationStage.AWAITING_CONFIRMATION and prop and prop.action_type == "reattempt":
+    if stage == ConversationStage.AWAITING_CONFIRMATION and prop is not None:
         if interp.intent == "clarify_pending" and re.search(
             r"\b(?:(?:maybe|perhaps|decide|confirm|choose)\s+later|hold\s+on|let\s+me\s+(?:check|think|ask)|wait\b[^,।]{0,20}\b(?:check|think|hold))\b",
             event.text,
@@ -388,10 +388,15 @@ def process_turn(
             ctx.deferred_proposal_version = prop.proposal_version
         if ctx.deferred_proposal_version == prop.proposal_version and interp.intent in {"confirm_pending", "clarify_pending"}:
             ctx.state_version += 1
+            defer_msg = (
+                "Nothing booked. Please tell me the day and slot again when you are ready."
+                if prop.action_type == "reattempt"
+                else "No changes made yet. Please restate what action you would like when you are ready."
+            )
             return ConversationDecision(
                 next_stage=stage, legacy_state=to_legacy_state(stage), updated_context=ctx,
                 detected_intent="clarify_pending_confirmation", confirmation_status="required_pending",
-                response_text="Nothing booked. Please tell me the day and slot again when you are ready.",
+                response_text=defer_msg,
                 response_intent="clarify_pending_confirmation", reason_codes=["schedule_deferred"],
                 decision_source="guardrail",
             )

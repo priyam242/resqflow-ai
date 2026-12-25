@@ -13,6 +13,7 @@ concurrency:
 jobs:
   trigger-maintenance:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository for response validator
         uses: actions/checkout@v4
@@ -27,24 +28,43 @@ jobs:
             exit 1
           fi
 
-      - name: Wake dormant Render instance safely via read-only GET /api/health
+      - name: Wake dormant Render instance safely via bounded read-only GET /api/health
         env:
           RESQFLOW_APP_URL: ${{ vars.RESQFLOW_APP_URL }}
         run: |
           HEALTH_URL="${RESQFLOW_APP_URL%/}/api/health"
           WOKEN=0
           HC="000"
-          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-            HC=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 25 "$HEALTH_URL" || echo "000")
-            echo "Warmup attempt $attempt -> HTTP $HC"
-            if [ "$HC" = "200" ]; then
-              WOKEN=1
-              break
+          LAST_RC=0
+          BACKOFFS="5 5 8 8 10 10 12 12 15 15 15 15 15 15 15 15 15 15"
+          ATTEMPT=0
+          for WAIT_SEC in $BACKOFFS; do
+            ATTEMPT=$((ATTEMPT + 1))
+            set +e
+            OUT=$(curl -sS -o /dev/null -w "%{http_code} %{time_total}" --max-time 25 "$HEALTH_URL" 2>&1)
+            CURL_RC=$?
+            set -e
+            LAST_RC=$CURL_RC
+            if [ "$CURL_RC" -eq 0 ]; then
+              HC="${OUT%% *}"
+              TIME_S="${OUT#* }"
+              echo "Warmup attempt $ATTEMPT -> HTTP $HC (${TIME_S}s, curl_rc=0)"
+              if [ "$HC" = "200" ]; then
+                WOKEN=1
+                break
+              fi
+              if [ "$HC" = "400" ] || [ "$HC" = "401" ] || [ "$HC" = "403" ] || [ "$HC" = "404" ]; then
+                echo "::error::Non-transient HTTP $HC from /api/health on attempt $ATTEMPT; aborting."
+                exit 1
+              fi
+            else
+              HC="000"
+              echo "Warmup attempt $ATTEMPT -> transport/curl error (curl_rc=$CURL_RC)"
             fi
-            sleep 10
+            sleep "$WAIT_SEC"
           done
           if [ "$WOKEN" != "1" ]; then
-            echo "::error::Render instance did not return HTTP 200 on /api/health after 12 read-only warmup attempts (last HTTP $HC); aborting before maintenance POST."
+            echo "::error::Render instance did not return HTTP 200 on /api/health after $ATTEMPT bounded warmup attempts (last HTTP $HC, curl_rc=$LAST_RC); aborting before maintenance POST."
             exit 1
           fi
 
@@ -63,16 +83,19 @@ jobs:
           else
             TRIGGER_SOURCE="github_actions_${TRIGGER_EVENT}"
           fi
+          set +e
           HTTP_CODE=$(curl -sS -o /tmp/maint_resp.json -w "%{http_code}" \
             -X POST "$TARGET_URL" \
             -H "X-Maintenance-Token: $MAINTENANCE_TRIGGER_TOKEN" \
             -H "X-Trigger-Source: $TRIGGER_SOURCE" \
             -H "Accept: application/json" \
             --max-time 120)
+          CURL_RC=$?
+          set -e
           echo "http_code=$HTTP_CODE" >> "$GITHUB_OUTPUT"
-          echo "Maintenance endpoint HTTP status: $HTTP_CODE"
-          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-            echo "::error::Maintenance endpoint failed with HTTP $HTTP_CODE (not retrying POST blindly)."
+          echo "Maintenance endpoint curl_rc=$CURL_RC HTTP status=$HTTP_CODE"
+          if [ "$CURL_RC" -ne 0 ] || [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "::error::Maintenance endpoint failed (curl_rc=$CURL_RC, HTTP=$HTTP_CODE); not retrying POST blindly."
             exit 1
           fi
 

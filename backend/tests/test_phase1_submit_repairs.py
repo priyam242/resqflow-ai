@@ -349,7 +349,10 @@ def test_neon_direct_and_pooler_url_normalization_and_engine_args(monkeypatch) -
     assert res is mock_engine
     assert captured["kwargs"]["pool_pre_ping"] is True
     assert captured["kwargs"]["pool_recycle"] == 300
-    assert captured["kwargs"]["connect_args"] == {"prepare_threshold": None}
+    assert captured["kwargs"]["connect_args"] == {
+        "prepare_threshold": None,
+        "connect_timeout": 10,
+    }
 
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("DATABASE_URL", "sqlite:///./prod_not_allowed.db")

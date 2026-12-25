@@ -85,7 +85,9 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onSimulateVoiceCall,
   onOpenMobileDetails,
 }) => {
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastConvIdRef = useRef<string | null>(null);
+  const lastMsgCountRef = useRef<number>(0);
   const [expandedExplanationIds, setExpandedExplanationIds] = useState<Record<number, boolean>>({});
 
   const toggleExplanation = (msgId: number) => {
@@ -93,12 +95,22 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   };
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const el = scrollContainerRef.current;
+    const convId = detail?.conversation.id ?? null;
+    const msgLen = detail?.messages.length ?? 0;
+    if (!el || !convId) return;
+    const switchedConv = lastConvIdRef.current !== convId;
+    const grewMessages = msgLen > lastMsgCountRef.current;
+    lastConvIdRef.current = convId;
+    lastMsgCountRef.current = msgLen;
+    if (switchedConv || grewMessages) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [detail?.conversation.id, detail?.messages.length]);
 
   if (!detail) {
     return (
-      <section className="flex h-full min-h-[420px] flex-col items-center justify-center rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <section className="flex h-[420px] flex-col items-center justify-center rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:h-full lg:min-h-0">
         <MessageSquare className="h-9 w-9 text-slate-300 dark:text-slate-600" />
         <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
           Select a shipment conversation
@@ -119,6 +131,10 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     e: React.KeyboardEvent<HTMLTextAreaElement>,
     submitFn: () => void
   ) => {
+    // Ignore IME composition commits (e.g. Hindi/Tamil virtual/IME keyboards)
+    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (!busy) submitFn();
@@ -128,7 +144,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   return (
     <section
       aria-label="Customer conversation workspace"
-      className="flex h-full min-h-[460px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
+      data-testid="chat-thread-panel"
+      className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
     >
       {/* Header Bar */}
       <div className="shrink-0 border-b border-slate-200 px-3.5 py-2.5 dark:border-slate-800">
@@ -240,7 +257,11 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
       </div>
 
       {/* Scrollable Chat History Canvas */}
-      <div className="rq-scroll flex-1 space-y-3 overflow-y-auto bg-[#F8FAFC] p-3.5 dark:bg-[#0B1120]/70">
+      <div
+        ref={scrollContainerRef}
+        data-testid="chat-message-history"
+        className="rq-scroll min-h-0 flex-1 space-y-3 overflow-y-auto bg-[#F8FAFC] p-3.5 dark:bg-[#0B1120]/70"
+      >
         {messages.map((m) => {
           const isCust = m.sender === "customer";
           const isOps = m.sender === "ops";
@@ -336,11 +357,13 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
             </div>
           );
         })}
-        <div ref={bottomRef} />
       </div>
 
       {/* Sticky Composer Footer */}
-      <div className="shrink-0 space-y-2.5 border-t border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+      <div
+        data-testid="chat-composer-footer"
+        className="shrink-0 space-y-2 border-t border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900 sm:p-3"
+      >
         {isHumanMode && (
           <div className="space-y-2 rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -492,30 +515,39 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
         )}
 
         {/* Simulated Customer Input Composer */}
-        <div className="flex items-end gap-2">
-          <div className="flex-1">
-            <label htmlFor="customer-sim-input" className="sr-only">
-              Simulated customer reply
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="customer-sim-input"
+              className="text-[11px] font-medium text-slate-600 dark:text-slate-300"
+            >
+              Simulate customer reply
             </label>
+            <span className="hidden text-[10px] text-slate-400 dark:text-slate-500 sm:inline">
+              Enter to send · Shift+Enter for new line
+            </span>
+          </div>
+          <div className="flex items-end gap-2">
             <textarea
               id="customer-sim-input"
               rows={1}
               value={customerInput}
               onChange={(e) => onCustomerInputChange(e.target.value)}
               onKeyDown={(e) => handleComposerKeyDown(e, onSendSimulatedCustomerReply)}
-              placeholder="Simulate customer reply..."
-              className="min-h-[38px] w-full resize-none rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              placeholder="Type customer message (EN / HI / Hinglish / TA)..."
+              className="min-h-[40px] max-h-[96px] flex-1 resize-y rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             />
+            <button
+              type="button"
+              data-testid="simulate-reply-btn"
+              disabled={busy || !customerInput.trim()}
+              onClick={onSendSimulatedCustomerReply}
+              className="inline-flex h-[40px] shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>{busy ? "Sending..." : "Simulate Reply"}</span>
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={busy || !customerInput.trim()}
-            onClick={onSendSimulatedCustomerReply}
-            className="inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
-          >
-            <Send className="h-3.5 w-3.5" />
-            <span>{busy ? "Sending..." : "Simulate Reply"}</span>
-          </button>
         </div>
       </div>
     </section>

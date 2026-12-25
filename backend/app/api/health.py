@@ -1,19 +1,40 @@
-"""Health check and non-secret runtime auth status endpoints for ResQFlow AI."""
+"""Health check, readiness probe, and non-secret runtime auth status endpoints."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, status
+from sqlalchemy import text
 
 from ..config import get_settings
+from ..database import get_engine
 
 router = APIRouter(tags=["health"])
 
 
 @router.get("/health")
 def health_check() -> dict[str, str]:
-    """Return liveness status without touching external databases or APIs."""
+    """Return fast liveness status without blocking on external databases or APIs."""
     return {
         "status": "ok",
         "service": "resqflow-ai",
     }
+
+
+@router.get("/ready")
+def readiness_check() -> dict[str, str]:
+    """Verify database connectivity without faking readiness on errors."""
+    try:
+        eng = get_engine()
+        with eng.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return {
+            "status": "ready",
+            "service": "resqflow-ai",
+            "database": eng.dialect.name,
+        }
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Database readiness check failed ({type(exc).__name__}).",
+        ) from exc
 
 
 @router.get("/auth/ops-status")

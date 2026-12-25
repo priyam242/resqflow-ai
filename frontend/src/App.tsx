@@ -130,6 +130,9 @@ export default function App() {
   const opsAbortRef = useRef<AbortController | null>(null);
   const queueAbortRef = useRef<AbortController | null>(null);
   const detailAbortRef = useRef<AbortController | null>(null);
+  const selectedIdRef = useRef<string | null>(selectedId);
+  selectedIdRef.current = selectedId;
+  const replyInFlightRef = useRef(false);
   const authStateRef = useRef<LoginAuthState>(authState);
   authStateRef.current = authState;
   const activeFiltersRef = useRef({
@@ -294,6 +297,37 @@ export default function App() {
           return;
         }
         if (!hasOpsCredentials()) {
+          let savedDemoSid: string | null = null;
+          if (!bypassDemo) {
+            try {
+              savedDemoSid = window.sessionStorage.getItem(DEMO_SESSION_STORAGE_KEY);
+            } catch {
+              savedDemoSid = null;
+            }
+          }
+          if (savedDemoSid) {
+            try {
+              const snap = await api.getDemoSession(savedDemoSid);
+              setDemoMode(true);
+              setAuthState("authenticated");
+              setAuthStatusMeta({ ops_auth_configured: true, app_env: "isolated_demo" });
+              setAuthDetail(null);
+              setRuntimeStatus(DEMO_RUNTIME_STATUS);
+              setIntegrationsHealth(DEMO_INTEGRATIONS_HEALTH);
+              setPatterns(structuredClone(INITIAL_DEMO_PATTERNS));
+              setBrands(structuredClone(INITIAL_DEMO_BRANDS));
+              setEvalSummary(structuredClone(DEMO_EVAL_SUMMARY));
+              setEvalError(null);
+              applyDemoSnapshot(snap, snap.conversations[0]?.id ?? null);
+              return;
+            } catch {
+              try {
+                window.sessionStorage.removeItem(DEMO_SESSION_STORAGE_KEY);
+              } catch {
+                // ignore storage errors
+              }
+            }
+          }
           setAuthState("signed_out");
           setAuthDetail(null);
           return;
@@ -656,12 +690,14 @@ export default function App() {
   };
 
   const handleCustomerReply = async (presetText?: string) => {
+    const targetId = selectedIdRef.current;
     const payloadText = (presetText ?? customerInput).trim();
-    if (!selectedId || !payloadText || busy) return;
-    if (demoMode) {
-      setBusy(true);
-      setErrorMsg(null);
-      try {
+    if (!targetId || !payloadText || busy || replyInFlightRef.current) return;
+    replyInFlightRef.current = true;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      if (demoMode) {
         let activeSid = demoSessionId;
         if (!activeSid) {
           const fresh = await api.createDemoSession();
@@ -669,39 +705,49 @@ export default function App() {
         }
         let res;
         try {
-          res = await api.sendDemoCustomerReply(activeSid, selectedId, payloadText);
+          res = await api.sendDemoCustomerReply(activeSid, targetId, payloadText);
         } catch (innerErr) {
           if (innerErr instanceof ApiError && innerErr.status === 404) {
             const recreated = await api.createDemoSession();
             setBanner("Demo session expired or restarted — started a fresh isolated demo session.");
-            res = await api.sendDemoCustomerReply(recreated.session_id, selectedId, payloadText);
+            res = await api.sendDemoCustomerReply(recreated.session_id, targetId, payloadText);
           } else {
             throw innerErr;
           }
         }
-        applyDemoSnapshot(res.snapshot, selectedId);
-        if (res.decision_intent === "opted_out_suppressed") {
-          setBanner("Customer is opted out (STOP); outbound automation suppressed.");
-        } else if (res.decision_intent === "human_mode_logged") {
-          setBanner("Human Takeover active — AI auto-reply suppressed cleanly.");
+        const stillSelected = selectedIdRef.current === targetId;
+        applyDemoSnapshot(res.snapshot, selectedIdRef.current ?? targetId);
+        if (stillSelected) {
+          if (res.decision_intent === "opted_out_suppressed") {
+            setBanner("Customer is opted out (STOP); outbound automation suppressed.");
+          } else if (res.decision_intent === "human_mode_logged") {
+            setBanner("Human Takeover active — AI auto-reply suppressed cleanly.");
+          }
+          if (!presetText) setCustomerInput("");
         }
-        if (!presetText) setCustomerInput("");
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : "Failed to process demo customer reply.");
-      } finally {
-        setBusy(false);
+        return;
       }
-      return;
-    }
-    setBusy(true);
-    setErrorMsg(null);
-    try {
-      await api.simulateCustomerReply(selectedId, payloadText);
-      if (!presetText) setCustomerInput("");
-      await Promise.all([loadOpsData(), loadDetail(selectedId)]);
+
+      await api.simulateCustomerReply(targetId, payloadText);
+      const stillSelected = selectedIdRef.current === targetId;
+      if (stillSelected && !presetText) {
+        setCustomerInput("");
+      }
+      await loadOpsData();
+      const currentAfterRefresh = selectedIdRef.current;
+      if (currentAfterRefresh) {
+        await loadDetail(currentAfterRefresh);
+      }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to process customer reply.");
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : demoMode
+          ? "Failed to process demo customer reply."
+          : "Failed to process customer reply."
+      );
     } finally {
+      replyInFlightRef.current = false;
       setBusy(false);
     }
   };
@@ -1094,6 +1140,7 @@ export default function App() {
       }}
       onSignOut={handleSignOut}
       demoMode={demoMode}
+      lockViewportHeight={activePage === "ops"}
       themePreference={preference}
       onChangeTheme={setPreference}
       scopeNotice={
@@ -1120,11 +1167,16 @@ export default function App() {
         <div
           role="status"
           data-testid="demo-mode-banner"
-          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs text-indigo-950 dark:border-indigo-900/60 dark:bg-indigo-950/35 dark:text-indigo-200"
+          className="mb-2.5 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs text-indigo-950 dark:border-indigo-900/60 dark:bg-indigo-950/35 dark:text-indigo-200"
         >
           <span>
-            <strong>Isolated Sandbox Demo Mode:</strong> Viewing synthetic shipments (
-            <code>DEMOAWB00001–06</code>) powered by the shared Python V2 conversation engine (<code>/api/demo</code>) — zero live TMS writes, Gemini API calls, or production database reads.
+            <strong>Isolated Sandbox Demo Mode:</strong>{" "}
+            <span className="hidden sm:inline">
+              Viewing synthetic shipments (<code>DEMOAWB00001–06</code>) powered by the shared
+              Python V2 conversation engine (<code>/api/demo</code>) — zero live TMS writes, Gemini
+              API calls, or production database reads.
+            </span>
+            <span className="sm:hidden">Synthetic data only (no live writes).</span>
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -1147,7 +1199,7 @@ export default function App() {
 
       {/* Persistent Alert / Info Banners */}
       {banner && (
-        <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+        <div className="mb-2.5 flex shrink-0 items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
             <span>{banner}</span>
@@ -1166,20 +1218,32 @@ export default function App() {
       {errorMsg && (
         <div
           role="alert"
-          className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200"
+          className="mb-2.5 flex shrink-0 items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200"
         >
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             <AlertCircle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-            <span>{errorMsg}</span>
+            <span className="truncate">{errorMsg}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setErrorMsg(null)}
-            aria-label="Dismiss error"
-            className="text-red-700 hover:text-red-900 dark:text-red-300"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {activePage === "ops" && customerInput.trim() && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleCustomerReply()}
+                className="rounded-md border border-red-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:bg-red-950 dark:text-red-200"
+              >
+                Retry
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setErrorMsg(null)}
+              aria-label="Dismiss error"
+              className="text-red-700 hover:text-red-900 dark:text-red-300"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       )}
 

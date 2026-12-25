@@ -118,7 +118,7 @@ def create_db_engine(
         pool_size=5,
         max_overflow=10,
         pool_timeout=30,
-        connect_args={"prepare_threshold": None},
+        connect_args={"prepare_threshold": None, "connect_timeout": 10},
     )
 
 
@@ -141,27 +141,63 @@ def verify_production_schema_compatibility(
 ) -> dict[str, Any]:
     """Read-only compatibility verification ensuring Alembic migrations have been applied."""
     eng = target_engine or get_engine()
-    inspector = inspect(eng)
-    existing_tables = set(inspector.get_table_names())
-    missing_tables = [t for t in REQUIRED_TABLES if t not in existing_tables]
-
-    missing_columns: list[str] = []
-    if "conversations" in existing_tables:
-        conv_cols = {c["name"] for c in inspector.get_columns("conversations")}
-        for col in REQUIRED_CONVERSATION_COLUMNS:
-            if col not in conv_cols:
-                missing_columns.append(f"conversations.{col}")
-    if "tms_idempotency_records" in existing_tables:
-        idem_cols = {c["name"] for c in inspector.get_columns("tms_idempotency_records")}
-        for col in REQUIRED_IDEMPOTENCY_COLUMNS:
-            if col not in idem_cols:
-                missing_columns.append(f"tms_idempotency_records.{col}")
-
-    applied_revisions: list[str] = []
-    if "alembic_version" in existing_tables:
+    if eng.dialect.name == "postgresql":
         with eng.connect() as conn:
-            rows = conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
-            applied_revisions = [str(r[0]) for r in rows if r and r[0]]
+            table_rows = conn.execute(
+                text(
+                    "SELECT tablename FROM pg_tables "
+                    "WHERE schemaname = current_schema()"
+                )
+            ).fetchall()
+            existing_tables = {str(r[0]) for r in table_rows if r and r[0]}
+            col_rows = conn.execute(
+                text(
+                    "SELECT table_name, column_name FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() "
+                    "AND table_name IN ('conversations', 'tms_idempotency_records')"
+                )
+            ).fetchall()
+            cols_by_table: dict[str, set[str]] = {}
+            for tbl, col in col_rows:
+                cols_by_table.setdefault(str(tbl), set()).add(str(col))
+            applied_revisions: list[str] = []
+            if "alembic_version" in existing_tables:
+                rev_rows = conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
+                applied_revisions = [str(r[0]) for r in rev_rows if r and r[0]]
+        missing_tables = [t for t in REQUIRED_TABLES if t not in existing_tables]
+        missing_columns = []
+        if "conversations" in existing_tables:
+            conv_cols = cols_by_table.get("conversations", set())
+            for col in REQUIRED_CONVERSATION_COLUMNS:
+                if col not in conv_cols:
+                    missing_columns.append(f"conversations.{col}")
+        if "tms_idempotency_records" in existing_tables:
+            idem_cols = cols_by_table.get("tms_idempotency_records", set())
+            for col in REQUIRED_IDEMPOTENCY_COLUMNS:
+                if col not in idem_cols:
+                    missing_columns.append(f"tms_idempotency_records.{col}")
+    else:
+        inspector = inspect(eng)
+        existing_tables = set(inspector.get_table_names())
+        missing_tables = [t for t in REQUIRED_TABLES if t not in existing_tables]
+
+        missing_columns = []
+        if "conversations" in existing_tables:
+            conv_cols = {c["name"] for c in inspector.get_columns("conversations")}
+            for col in REQUIRED_CONVERSATION_COLUMNS:
+                if col not in conv_cols:
+                    missing_columns.append(f"conversations.{col}")
+        if "tms_idempotency_records" in existing_tables:
+            idem_cols = {c["name"] for c in inspector.get_columns("tms_idempotency_records")}
+            for col in REQUIRED_IDEMPOTENCY_COLUMNS:
+                if col not in idem_cols:
+                    missing_columns.append(f"tms_idempotency_records.{col}")
+
+        applied_revisions = []
+        if "alembic_version" in existing_tables:
+            with eng.connect() as conn:
+                rows = conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
+                applied_revisions = [str(r[0]) for r in rows if r and r[0]]
 
     issues: list[str] = []
     if missing_tables:

@@ -72,7 +72,8 @@ _COMM_NOUN_FRAG = (
     r"whatsapp(?:\s+(?:messages?|alerts?|updates?))?|notifications?|alerts?|reminders?|"
     r"(?:delivery|order|shipment|tracking|status|these|those|all|your|any|more|future|further)\s+updates?|updates|"
     r"संदेश|मैसेज|मेसेज|एसएमएस|व्हाट्सएप|नोटिफिकेशन|अपडेट|रिमाइंडर|"
-    r"அறிவிப்பு(?:களை)?|செய்தி(?:கள்|யும்)?)"
+    r"அறிவிப்பு(?:களை)?|செய்தி(?:கள்|யும்)?|மெசேஜ்"
+    r")"
 )
 _MOD_TOKENS = r"(?:(?!(?:not|never|don't|dont|wrong)\b)[A-Za-z0-9\u0900-\u097F\u0B80-\u0BFF']+\s+){0,3}"
 _OPT_OUT_COMM_RE = re.compile(

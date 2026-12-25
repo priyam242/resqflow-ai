@@ -108,19 +108,21 @@ export const LiveOperationsPage: React.FC<LiveOperationsPageProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-3">
-      <SandboxDrawer
-        hasSelectedConversation={Boolean(selectedId)}
-        busy={busy}
-        onBootstrapSandbox={onBootstrapSandbox}
-        onSendSimulatedCustomerReply={(t) => {
-          setMobilePane("chat");
-          onSendSimulatedCustomerReply(t);
-        }}
-      />
+    <div className="flex min-h-0 flex-1 flex-col gap-2 sm:gap-2.5">
+      <div className="shrink-0">
+        <SandboxDrawer
+          hasSelectedConversation={Boolean(selectedId)}
+          busy={busy}
+          onBootstrapSandbox={onBootstrapSandbox}
+          onSendSimulatedCustomerReply={(t) => {
+            setMobilePane("chat");
+            onSendSimulatedCustomerReply(t);
+          }}
+        />
+      </div>
 
       {/* Mobile Queue/Chat Switcher */}
-      <div className="flex rounded-lg border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-900 lg:hidden">
+      <div className="flex shrink-0 rounded-lg border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-900 lg:hidden">
         <button
           type="button"
           onClick={() => setMobilePane("queue")}
@@ -145,11 +147,11 @@ export const LiveOperationsPage: React.FC<LiveOperationsPageProps> = ({
         </button>
       </div>
 
-      {/* Desktop 3-Panel Bounded Height Workspace */}
-      <div className="grid grid-cols-1 gap-3 lg:h-[calc(100vh-228px)] lg:min-h-[460px] lg:grid-cols-12">
+      {/* Desktop 3-Panel & Mobile Active-Tab Bounded Flex Workspace */}
+      <div className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-12 lg:gap-3">
         <div
           className={`${
-            mobilePane === "queue" ? "h-[calc(100vh-220px)] min-h-[420px]" : "hidden"
+            mobilePane === "queue" ? "flex min-h-0 flex-1 flex-col" : "hidden"
           } lg:col-span-4 lg:block lg:h-full lg:min-h-0 xl:col-span-3`}
         >
           <ShipmentQueue
@@ -172,7 +174,7 @@ export const LiveOperationsPage: React.FC<LiveOperationsPageProps> = ({
 
         <div
           className={`${
-            mobilePane === "chat" ? "h-[calc(100vh-220px)] min-h-[460px]" : "hidden"
+            mobilePane === "chat" ? "flex min-h-0 flex-1 flex-col" : "hidden"
           } lg:col-span-8 lg:block lg:h-full lg:min-h-0 xl:col-span-6`}
         >
           <ChatThread
