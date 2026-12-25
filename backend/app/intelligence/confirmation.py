@@ -383,6 +383,13 @@ def classify_confirmation_reply(
         )
 
     # Explicit uncertainty or deferral ("wait", "ruko", "maybe later", "अभी पक्का नहीं है", "நிச்சயமில்லை").
+    if (extracted_slot is None and extracted_date is None
+            and re.search(r"\bbaad\s+mei?n?\s+(?:dekhna|dekhenge|sochenge|bataunga|bataungi)\b", norm)):
+        return ConfirmationDecision(
+            category="NEGATIVE", normalized_text=norm, has_question_mark=has_q,
+            reason="customer_postponed_decision",
+        )
+
     if _UNCERTAINTY_OR_WAIT_RE.search(text) or _UNCERTAINTY_OR_WAIT_RE.search(norm):
         return ConfirmationDecision(
             category="AMBIGUOUS",

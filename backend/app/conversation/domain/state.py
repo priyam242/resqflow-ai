@@ -118,6 +118,7 @@ class ConversationContextModel(BaseModel):
     missing_fields: list[str] = Field(default_factory=list)
     current_proposal: ActionProposal | None = None
     proposal_version: int = 0
+    deferred_proposal_version: int | None = None
     confirmation_status: Literal[
         "not_required", "required_pending", "confirmed", "rejected", "superseded", "duplicate_ignored"
     ] = "not_required"

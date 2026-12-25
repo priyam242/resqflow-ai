@@ -10,6 +10,7 @@ Used uniformly by:
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..domain.decisions import ConversationDecision
@@ -368,6 +369,23 @@ def process_turn(
             reason_codes=["unsupported_delivery_hour"],
             decision_source=res_source,
         )
+
+    # After an explicit deferral, require the customer to restate delivery details.
+    prop = ctx.current_proposal
+    if stage == ConversationStage.AWAITING_CONFIRMATION and prop and prop.action_type == "reattempt":
+        if interp.intent == "clarify_pending" and re.search(
+            r"\b(?:maybe|perhaps|decide|confirm|choose)\s+later\b", event.text, re.IGNORECASE
+        ):
+            ctx.deferred_proposal_version = prop.proposal_version
+        if ctx.deferred_proposal_version == prop.proposal_version and interp.intent in {"confirm_pending", "clarify_pending"}:
+            ctx.state_version += 1
+            return ConversationDecision(
+                next_stage=stage, legacy_state=to_legacy_state(stage), updated_context=ctx,
+                detected_intent="clarify_pending_confirmation", confirmation_status="required_pending",
+                response_text="Nothing booked. Please tell me the day and slot again when you are ready.",
+                response_intent="clarify_pending_confirmation", reason_codes=["schedule_deferred"],
+                decision_source="guardrail",
+            )
 
     # Confirm pending versioned proposal!
     if interp.intent == "confirm_pending":

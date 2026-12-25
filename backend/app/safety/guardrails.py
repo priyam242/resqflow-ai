@@ -97,11 +97,19 @@ def _normalize_guardrail_text(text: str) -> str:
     return nfc.replace("’", "'").replace("‘", "'").replace("ʼ", "'")
 
 
+_OPT_OUT_INFORMATION = re.compile(
+    r"^(?:please\s+)?(?:how\s+(?:can|do|would)\s+(?:i|we)|what\s+(?:will\s+)?happens?\s+if\s+(?:i|we)|"
+    r"what\s+does\s+(?:it\s+mean\s+to\s+)?)\s*(?:opt[ -]?out|unsubscribe)"
+    r"(?:\s+(?:from\s+)?(?:these\s+)?(?:messages|notifications|updates|mean))?\s*[?.!]*$",
+    re.IGNORECASE,
+)
+
+
 def is_opt_out_message(cleaned: str) -> bool:
     """Return True only when text requests communication opt-out without consent-retention negation."""
     norm_text = _normalize_guardrail_text(cleaned)
     lower = norm_text.lower()
-    if _STOP_NEGATED_RE.search(norm_text):
+    if _OPT_OUT_INFORMATION.fullmatch(norm_text) or _STOP_NEGATED_RE.search(norm_text):
         return False
     if _EXACT_STOP_RE.match(norm_text):
         return True
@@ -176,6 +184,12 @@ def check_guardrails(text: str, lang: LanguageCode) -> GuardrailResult | None:
         return GuardrailResult(
             outcome="close_politely",
             reply_text=abuse_polite_close(lang),
+        )
+
+    if _OPT_OUT_INFORMATION.fullmatch(_normalize_guardrail_text(cleaned)):
+        return GuardrailResult(
+            outcome="redirect",
+            reply_text="To stop messages for this shipment, reply STOP. Your preference has not changed.",
         )
 
     if is_opt_out_message(cleaned):

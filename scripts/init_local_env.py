@@ -32,7 +32,7 @@ def _set_env_line(lines: list[str], key: str, value: str) -> list[str]:
     return updated
 
 
-def main() -> int:
+def main(*, interactive: bool = True) -> int:
     if ENV_FILE.exists():
         print(".env already exists; refusing to overwrite existing local configuration.")
         return 1
@@ -41,7 +41,7 @@ def main() -> int:
         return 1
 
     print("Initializing local development .env from .env.example (secrets will not be echoed).")
-    if sys.stdin.isatty():
+    if interactive:
         try:
             ops_user = input("OPS_USERNAME [ops-admin]: ").strip() or "ops-admin"
         except EOFError:
@@ -77,4 +77,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(interactive=sys.stdin.isatty()))
