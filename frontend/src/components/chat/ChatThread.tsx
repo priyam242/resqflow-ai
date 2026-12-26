@@ -366,6 +366,32 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
       >
         {isHumanMode && (
           <div className="space-y-2 rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+            {(() => {
+              const latestRec = detail.idempotency_records[detail.idempotency_records.length - 1];
+              const execState = latestRec?.execution_state;
+              if (execState === "UNKNOWN_OUTCOME") {
+                return (
+                  <div className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                    <strong>Pending External Verification:</strong> Last TMS write timed out — verify shipment status before retrying. Sending &ldquo;Message only&rdquo; will not resolve or mutate TMS.
+                  </div>
+                );
+              }
+              if (execState === "RETRYABLE_FAILURE") {
+                return (
+                  <div className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                    <strong>Temporary TMS Error{latestRec?.http_status ? ` (HTTP ${latestRec.http_status})` : ""}:</strong> TMS did not confirm after {latestRec?.attempt_count ?? 1} attempts. &ldquo;Message only&rdquo; sends chat only — select a Verified TMS Action below to retry &amp; resolve.
+                  </div>
+                );
+              }
+              if (conv.pending_action) {
+                return (
+                  <div className="rounded-md border border-indigo-200 bg-white/75 px-2.5 py-1 text-[11px] text-indigo-900 dark:border-indigo-800/60 dark:bg-slate-900/60 dark:text-indigo-200">
+                    <strong>Pending Action ({conv.pending_action.replace(/_/g, " ")}):</strong> &ldquo;Message only&rdquo; replies without executing TMS or resolving the thread.
+                  </div>
+                );
+              }
+              return null;
+            })()}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-semibold text-indigo-950 dark:text-indigo-200">
                 Human Operator Reply & Verified TMS Action

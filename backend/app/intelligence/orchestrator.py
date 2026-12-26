@@ -22,6 +22,7 @@ from ..conversation.domain.events import (
 )
 from ..conversation.domain.proposals import canonical_payload_fingerprint
 from ..models.conversation import Conversation, Message
+from ..models.idempotency import TmsIdempotencyRecord
 from ..models.patterns import BrandConfig
 from ..models.shipment import Shipment, ShipmentTimelineEvent, utc_now
 from ..safety.guardrails import check_guardrails
@@ -451,6 +452,14 @@ class ConversationOrchestrator:
                 ctx_copy["resolved_outcome"] = None
                 conversation.context_json = ctx_copy
             reply = templates.tms_temporary_handoff(lang, uncertain_outcome=True)
+            latest_rec = self.db.scalar(
+                select(TmsIdempotencyRecord)
+                .where(TmsIdempotencyRecord.awb == shipment.awb)
+                .order_by(TmsIdempotencyRecord.id.desc())
+            ) if hasattr(self, "db") else None
+            exec_state = getattr(latest_rec, "execution_state", None)
+            http_code = getattr(latest_rec, "http_status", None)
+            attempt_cnt = getattr(latest_rec, "attempt_count", None)
             self._save_message(
                 conversation,
                 sender="agent",
@@ -464,16 +473,31 @@ class ConversationOrchestrator:
                     "proposed_action": action,
                     "confirmation_status": "received",
                     "human_takeover_active": True,
-                    "tms_sync_result": "outcome_unknown_escalated",
+                    "tms_sync_result": (
+                        f"retryable_http_{http_code}_escalated"
+                        if exec_state == "RETRYABLE_FAILURE" and http_code
+                        else "outcome_unknown_escalated"
+                    ),
                     "duplicate_protection": "applied",
                 },
+            )
+            detail_note = (
+                f"upstream HTTP {http_code} across {attempt_cnt} attempts ({exec_state}); escalated to human ops."
+                if exec_state == "RETRYABLE_FAILURE" and http_code
+                else "outcome could not be verified after retries; escalated to human ops."
             )
             self._add_timeline(
                 shipment,
                 event_type=f"{action}_tms_outcome_unknown",
                 actor="tms_client",
-                summary=f"TMS {action} outcome is unverified after retries; escalated to human ops.",
-                metadata={"error_type": type(exc).__name__, "action": action},
+                summary=f"TMS {action} {detail_note}",
+                metadata={
+                    "error_type": type(exc).__name__,
+                    "action": action,
+                    "execution_state": exec_state,
+                    "http_status": http_code,
+                    "attempt_count": attempt_cnt,
+                },
             )
             logger.warning(
                 "TMS %s outcome unverified for %s (%s); handed off to ops.",

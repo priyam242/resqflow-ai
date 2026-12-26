@@ -700,6 +700,7 @@ class TmsClient:
 
                 if response.status_code == 429:
                     wait_seconds = _parse_retry_after(response.headers.get("Retry-After"))
+                    record.http_status = response.status_code
                     if attempt + 1 >= self.max_attempts:
                         record.execution_state = "RETRYABLE_FAILURE"
                         record.lease_expires_at = None
@@ -752,6 +753,7 @@ class TmsClient:
                     if attempt + 1 >= self.max_attempts:
                         record.execution_state = "RETRYABLE_FAILURE"
                         record.lease_expires_at = None
+                        record.http_status = response.status_code
                         record_integration_event(
                             self.db,
                             subsystem="tms_write",

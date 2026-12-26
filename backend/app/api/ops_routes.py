@@ -557,6 +557,7 @@ def get_ops_conversation_detail(
                 "action_type": rec.action_type,
                 "endpoint": rec.endpoint,
                 "status": rec.status,
+                "execution_state": rec.execution_state,
                 "http_status": rec.http_status,
                 "attempt_count": rec.attempt_count,
                 "created_at": rec.created_at.isoformat() if rec.created_at else None,

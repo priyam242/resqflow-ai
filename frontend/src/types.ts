@@ -241,6 +241,7 @@ export interface IdempotencyRecord {
   action_type: string;
   endpoint: string;
   status: string;
+  execution_state?: string | null;
   http_status: number | null;
   attempt_count: number;
   created_at: string | null;
