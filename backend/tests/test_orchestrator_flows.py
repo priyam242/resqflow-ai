@@ -401,3 +401,14 @@ def test_guided_transcript_localizes_display_only():
     assert choice.transcript("hinglish", "Pay online") == "Online pay karein"
     assert choice.transcript("en", "Pay online") == "Pay online"
     assert CustomerSelection(choice="stop", revision=1).transcript("hi", "STOP") == "STOP"
+
+
+def test_demo_slot_skips_sunday_at_ist_boundary():
+    from datetime import datetime, timezone
+    from app.conversation.adapters.demo_repository import _seed_demo_conversations
+    for minute, expected in [(29, "2026-12-26"), (30, "2026-12-28")]:
+        instant = datetime(2026, 12, 25, 18, minute, tzinfo=timezone.utc)
+        thread = _seed_demo_conversations(instant)["demo-hi-1"]
+        assert thread["conversation"]["pending_payload_json"]["date"] == expected
+        assert all(expected in message["text"] for message in thread["messages"][-2:])
+        assert thread["messages"][-1]["decision_explanation"]["validated_date"] == expected
