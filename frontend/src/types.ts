@@ -369,6 +369,7 @@ export interface EvalSummaryResponse {
 }
 
 export interface CustomerSelection {
+  address?: { line1: string; landmark: string; city: string; pincode: string };
   choice: "schedule" | "return" | "prepaid" | "address" | "agent" | "stop" | "accept" | "decline";
   revision: number;
   day?: string;

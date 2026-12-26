@@ -412,3 +412,38 @@ def test_demo_slot_skips_sunday_at_ist_boundary():
         assert thread["conversation"]["pending_payload_json"]["date"] == expected
         assert all(expected in message["text"] for message in thread["messages"][-2:])
         assert thread["messages"][-1]["decision_explanation"]["validated_date"] == expected
+
+
+def test_guided_address_review_validation_and_idempotence():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    client = TestClient(app)
+    snap = client.post("/api/demo/sessions").json()
+    url = "/api/demo/sessions/" + snap["session_id"] + "/messages"
+    key = "demo-en-6"
+    address = dict(line1="Flat 12, Test Lane", landmark="Test Park", city="Mumbai", pincode="400001")
+
+    def turn(choice, revision, **extra):
+        return client.post(url, json={"conversation_id": key, "selection": dict(
+            choice=choice, revision=revision, **extra)})
+
+    def detail(response):
+        response.raise_for_status()
+        return response.json()["snapshot"]["details"][key]
+
+    for bad in [dict(city=" "), dict(pincode="012345"), dict(landmark=""), dict(line1="")]:
+        assert turn("address", 1, address={**address, **bad}).status_code == 422
+    assert turn("stop", 1, address=address).status_code == 422
+    review = detail(turn("address", 1, address=address))
+    assert review["conversation"]["pending_action"] == "address_update"
+    assert "Test Park" in review["messages"][-1]["text"]
+    assert not review["idempotency_records"]
+    assert turn("accept", 2, target="rto").status_code == 409
+    assert not detail(turn("decline", 2, target="address_update"))["idempotency_records"]
+    assert not detail(turn("address", 3, address={**address, "pincode":"999999"}))["idempotency_records"]
+    review = detail(turn("address", 4, address=address))
+    assert review["conversation"]["pending_action"] == "address_update"
+    done = detail(turn("accept", 5, target="address_update"))
+    assert done["shipment"]["status"] == "address_updated"
+    assert len(done["idempotency_records"]) == 1
+    assert turn("accept", 5, target="address_update").status_code == 409

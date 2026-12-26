@@ -26,7 +26,7 @@ The demo and authenticated customer-reply endpoints accept a selection object. T
 
 A schedule requires an ISO day in the next three calendar days in India, excluding Sunday, and morning, afternoon or evening. Prepaid, RTO and schedule go through the same policy and consent checks as the text flow. STOP stays available during takeover. The server maps selections into existing intents without keyword matching or a model call. No migration is needed. A PostgreSQL row lock or demo session lock protects validation. Demo writes are synthetic. The external adapter still handles uncertain outcomes.
 
-The dropdown cannot collect a new street address. Address help requests an operator who must obtain verified details through an available support channel. Never infer an address or mark the correction successful from that click. The evaluation path still accepts text for address and pincode tests.
+Update address sends a nested address object containing line1, landmark, city and pincode. The engine checks serviceability and stages an address_update proposal for explicit confirmation. A selection without address fields retains the separate agent-help behavior. Never infer an address or mark the correction successful from that click. The evaluation path still accepts text for address and pincode tests.
 
 ## 1. Adaptive Intelligence Pipeline (Implemented)
 

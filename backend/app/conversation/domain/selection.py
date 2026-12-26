@@ -1,13 +1,21 @@
 """Typed customer choices. Labels are for the transcript only, never parsed as consent."""
 from datetime import date
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .events import InterpretationResult
 from ...schemas.tms import validate_ist_reattempt_date
 
 
 class SelectionError(ValueError):
     pass
+
+
+class DeliveryAddress(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    line1: str = Field(min_length=3, max_length=160, pattern=r"^[^\r\n\x00]+$")
+    landmark: str = Field(min_length=2, max_length=80, pattern=r"^[^\r\n\x00]+$")
+    city: str = Field(min_length=2, max_length=80, pattern=r"^[^\r\n\x00]+$")
+    pincode: str = Field(pattern=r"^[1-9][0-9]{5}$")
 
 
 class CustomerSelection(BaseModel):
@@ -18,8 +26,19 @@ class CustomerSelection(BaseModel):
     slot: Literal["morning", "afternoon", "evening"] | None = None
     target: Literal["reattempt", "rto", "address_update", "prepaid"] | None = None
 
+    address: DeliveryAddress | None = None
+
+    @model_validator(mode="after")
+    def restrict_address_fields(self):
+        if self.address is not None and self.choice != "address":
+            raise ValueError("Unexpected delivery address.")
+        return self
+
     def transcript(self, language: str | None, canonical: str) -> str:
         """Localize only the stored selection echo. Keep STOP and the engine input canonical."""
+        if self.address is not None:
+            return {"hi": "नया पता जाँचें", "ta": "புதிய முகவரியைச் சரிபார்க்கவும்",
+                    "hinglish": "Naya address check karein"}.get(language or "", canonical)
         labels = {
             "hi": {"prepaid": "ऑनलाइन भुगतान", "return": "ऑर्डर रद्द करें",
                    "address": "पते के लिए मदद लें", "agent": "एजेंट से बात करें",
@@ -66,12 +85,16 @@ class CustomerSelection(BaseModel):
             except ValueError as exc:
                 raise SelectionError("Select a valid non-Sunday delivery date within three days.") from exc
             fields = {"date": self.day.isoformat(), "slot": self.slot, "date_explicitly_provided": True}
+        if action == "address" and self.address is not None:
+            # Pass structured fields only to the local engine. Never parse them as commands.
+            fields = self.address.model_dump()
         intent, label = {
             "schedule": ("reattempt", f"{self.day} {self.slot}"),
             "return": ("rto", "Cancel my order"),
             "prepaid": ("prepaid", "Pay online"),
             "agent": ("human_request", "Talk to a human agent"),
-            "address": ("human_request", "Agent help with my delivery address"),
+            "address": (("address_update", "Review my new delivery address") if self.address
+                        else ("human_request", "Agent help with my delivery address")),
             "accept": ("confirm_pending", "Yes"),
             "decline": ("reject_pending", "No"),
         }[action]
