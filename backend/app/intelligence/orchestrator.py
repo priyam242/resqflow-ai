@@ -22,6 +22,8 @@ from ..conversation.domain.events import (
 )
 from ..conversation.domain.proposals import canonical_payload_fingerprint
 from ..models.conversation import Conversation, Message
+from ..conversation.domain.selection import CustomerSelection, SelectionError
+from ..models.idempotency import TmsIdempotencyRecord
 from ..models.patterns import BrandConfig
 from ..models.shipment import Shipment, ShipmentTimelineEvent, utc_now
 from ..safety.guardrails import check_guardrails
@@ -451,6 +453,14 @@ class ConversationOrchestrator:
                 ctx_copy["resolved_outcome"] = None
                 conversation.context_json = ctx_copy
             reply = templates.tms_temporary_handoff(lang, uncertain_outcome=True)
+            latest_rec = self.db.scalar(
+                select(TmsIdempotencyRecord)
+                .where(TmsIdempotencyRecord.awb == shipment.awb)
+                .order_by(TmsIdempotencyRecord.id.desc())
+            ) if hasattr(self, "db") else None
+            exec_state = getattr(latest_rec, "execution_state", None)
+            http_code = getattr(latest_rec, "http_status", None)
+            attempt_cnt = getattr(latest_rec, "attempt_count", None)
             self._save_message(
                 conversation,
                 sender="agent",
@@ -464,16 +474,31 @@ class ConversationOrchestrator:
                     "proposed_action": action,
                     "confirmation_status": "received",
                     "human_takeover_active": True,
-                    "tms_sync_result": "outcome_unknown_escalated",
+                    "tms_sync_result": (
+                        f"retryable_http_{http_code}_escalated"
+                        if exec_state == "RETRYABLE_FAILURE" and http_code
+                        else "outcome_unknown_escalated"
+                    ),
                     "duplicate_protection": "applied",
                 },
+            )
+            detail_note = (
+                f"upstream HTTP {http_code} across {attempt_cnt} attempts ({exec_state}); escalated to human ops."
+                if exec_state == "RETRYABLE_FAILURE" and http_code
+                else "outcome could not be verified after retries; escalated to human ops."
             )
             self._add_timeline(
                 shipment,
                 event_type=f"{action}_tms_outcome_unknown",
                 actor="tms_client",
-                summary=f"TMS {action} outcome is unverified after retries; escalated to human ops.",
-                metadata={"error_type": type(exc).__name__, "action": action},
+                summary=f"TMS {action} {detail_note}",
+                metadata={
+                    "error_type": type(exc).__name__,
+                    "action": action,
+                    "execution_state": exec_state,
+                    "http_status": http_code,
+                    "attempt_count": attempt_cnt,
+                },
             )
             logger.warning(
                 "TMS %s outcome unverified for %s (%s); handed off to ops.",
@@ -538,6 +563,7 @@ class ConversationOrchestrator:
         customer_text: str,
         *,
         event_id: str | None = None,
+        selection: CustomerSelection | None = None,
     ) -> list[str]:
         """Process one customer message end-to-end and return 0 or 1 agent replies."""
         # Serialize concurrent turns for the same conversation row on PostgreSQL and refresh stale ORM cache.
@@ -555,9 +581,11 @@ class ConversationOrchestrator:
                 self.db.refresh(shipment)
 
         if get_settings().CONVERSATION_ENGINE_VERSION.strip().lower() == "legacy":
+            if selection:
+                raise SelectionError("Guided choices require engine V2.")
             return await self._handle_customer_message_legacy(conversation, shipment, customer_text)
         return await self._handle_customer_message_v2(
-            conversation, shipment, customer_text, event_id=event_id
+            conversation, shipment, customer_text, event_id=event_id, selection=selection
         )
 
     async def _handle_customer_message_v2(
@@ -567,6 +595,7 @@ class ConversationOrchestrator:
         customer_text: str,
         *,
         event_id: str | None = None,
+        selection: CustomerSelection | None = None,
     ) -> list[str]:
         """Execute customer turn through the single shared pure V2 core engine."""
         from ..conversation.engine.context_manager import hydrate_context
@@ -604,6 +633,12 @@ class ConversationOrchestrator:
         if ctx.opted_out:
             return []
 
+        selected = None
+        if selection:
+            customer_text, selected = selection.interpret(
+                revision=conversation.state_version or 0, state=conversation.state,
+                pending=conversation.pending_action, owner=conversation.assigned_mode,
+                resolved=conversation.resolved_outcome, today=clock.today_ist, language=conversation.language)
         brand_cfg = self._get_brand_config(shipment.brand)
         brand_policy = BrandPolicySnapshot(
             brand=shipment.brand,
@@ -632,10 +667,10 @@ class ConversationOrchestrator:
 
         # Check Safety Guardrails FIRST (preempts human takeover for STOP).
         # Then build Gate 1 -> Gate 2 -> Gate 3 InterpretationResult only when active AI turn needs it.
-        interp: InterpretationResult | None = None
+        interp: InterpretationResult | None = selected
         turn_ai_cost = 0.0
         guard_precheck = check_guardrails(customer_text, ctx.preferred_language)
-        if guard_precheck is None and ctx.ownership != "human":
+        if selection is None and guard_precheck is None and ctx.ownership != "human":
             # Gate 2 lookup prepared if Gate 1 returns None.
             interp = build_rule_or_kb_interpretation(
                 customer_text,

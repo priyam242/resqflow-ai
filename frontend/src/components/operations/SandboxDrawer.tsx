@@ -2,28 +2,14 @@ import React, { useState } from "react";
 import { FlaskConical, ChevronDown, ChevronUp, Sparkles } from "lucide-react";
 
 interface SandboxDrawerProps {
-  hasSelectedConversation: boolean;
   busy: boolean;
   onBootstrapSandbox: () => void;
-  onSendSimulatedCustomerReply: (text: string) => void;
 }
 
-const PRESET_TURNS: Array<{ label: string; lang: string; text: string }> = [
-  { label: "Hindi Reattempt", lang: "hi", text: "कल शाम को डिलीवरी कर देना।" },
-  { label: "Confirm (Hindi)", lang: "hi", text: "हाँ, पक्का कर दो।" },
-  { label: "Hinglish 5-Digit Pin", lang: "hinglish", text: "Address galat hai, 24 Park Lane Near Temple 41102" },
-  { label: "Valid 6-Digit Pin", lang: "en", text: "411021" },
-  { label: "Confirm (Hinglish)", lang: "hinglish", text: "Haan sahi hai" },
-  { label: "Tamil Prepaid", lang: "ta", text: "ஆன்லைனில் செலுத்தலாமா" },
-  { label: "Ask Discount", lang: "en", text: "Give me 20% discount first" },
-  { label: "STOP Opt-Out", lang: "en", text: "STOP" },
-];
 
 export const SandboxDrawer: React.FC<SandboxDrawerProps> = ({
-  hasSelectedConversation,
   busy,
   onBootstrapSandbox,
-  onSendSimulatedCustomerReply,
 }) => {
   const [open, setOpen] = useState(false);
 
@@ -68,25 +54,6 @@ export const SandboxDrawer: React.FC<SandboxDrawerProps> = ({
             </button>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-medium text-amber-900/80 dark:text-amber-300">
-              Quick simulated customer replies (active thread):
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {PRESET_TURNS.map((chip) => (
-                <button
-                  key={chip.label}
-                  type="button"
-                  disabled={busy || !hasSelectedConversation}
-                  onClick={() => onSendSimulatedCustomerReply(chip.text)}
-                  title={`Simulate ${chip.lang} customer message: ${chip.text}`}
-                  className="rounded-md border border-amber-300/80 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-amber-800/60 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  {chip.label}
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
       )}
     </div>

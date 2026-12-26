@@ -506,6 +506,7 @@ def action_restricted_by_policy(
     allow_address_update: bool = True,
     allow_prepaid: bool = True,
     allow_rto: bool = True,
+    guided: bool = False,
 ) -> str:
     """Return localized guidance listing only the brand-permitted recovery options."""
     en_opts: list[str] = []
@@ -536,6 +537,17 @@ def action_restricted_by_policy(
     if not en_opts:
         return human_handoff_requested(lang)
 
+    if guided:
+        return _pick(
+            lang,
+            {
+                "en": f"That option is unavailable for this brand's delivery policy. Choose another available option ({', '.join(en_opts)}) or Talk to an agent below.",
+                "hi": f"इस ब्रांड की नीति के अनुसार यह विकल्प उपलब्ध नहीं है। नीचे कोई अन्य विकल्प ({', '.join(hi_opts)}) या एजेंट से बात करें चुनें।",
+                "hinglish": f"Is brand policy ke according yeh option available nahi hai. Neeche doosra option ({', '.join(hg_opts)}) ya Agent se baat karein chunein.",
+                "ta": f"இந்த பிராண்ட் கொள்கையின்படி இந்த விருப்பம் இல்லை. கீழே உள்ள மற்ற விருப்பத்தை ({', '.join(ta_opts)}) அல்லது முகவரிடம் பேசு என்பதைத் தேர்வு செய்யவும்.",
+            },
+        )
+
     return _pick(
         lang,
         {
@@ -545,3 +557,68 @@ def action_restricted_by_policy(
             "ta": f"இந்த பிராண்ட் கொள்கையின்படி இந்த விருப்பம் இல்லை. நீங்கள் {', '.join(ta_opts)} செய்யலாம் அல்லது உதவிக்கு 'agent' என பதிலளிக்கவும்.",
         },
     )
+
+
+def clarify_targeted(clarify_type: str, lang: LanguageCode) -> str:
+    """Return a concise targeted clarification for partial, hesitant, or contextual queries."""
+    if clarify_type == "cancel_or_schedule":
+        return _pick(
+            lang,
+            {
+                "en": "Do you mean cancelling your order or changing your delivery schedule?",
+                "hi": "क्या आप अपना ऑर्डर रद्द करना चाहते हैं या डिलीवरी का समय बदलना चाहते हैं?",
+                "hinglish": "Kya aap apna order cancel karna chahte hain ya delivery schedule change karna hai?",
+                "ta": "உங்கள் ஆர்டரை ரத்து செய்ய வேண்டுமா அல்லது டெலிவரி நேரத்தை மாற்ற வேண்டுமா?",
+            },
+        )
+    if clarify_type == "payment_options":
+        return _pick(
+            lang,
+            {
+                "en": "No problem — if cash isn't ready now, you can switch to an online prepaid payment link or reschedule delivery for another day (morning, afternoon, or evening). Which would you prefer?",
+                "hi": "कोई बात नहीं — यदि अभी कैश तैयार नहीं है, तो आप ऑनलाइन पेमेंट लिंक चुन सकते हैं या किसी अन्य दिन (सुबह/दोपहर/शाम) के लिए डिलीवरी री-शेड्यूल कर सकते हैं। आप क्या चाहेंगे?",
+                "hinglish": "Koi baat nahi — agar cash abhi ready nahi hai, toh aap online payment link le sakte hain ya kisi aur din (subah/dopahar/shaam) reschedule kar sakte hain. Kya prefer karenge?",
+                "ta": "பரவாயில்லை — இப்போது பணம் தயாராக இல்லையென்றால், ஆன்லைன் கட்டண இணைப்பைப் பெறலாம் அல்லது வேறு நாளுக்கு (காலை/மதியம்/மாலை) மறு அட்டவணை செய்யலாம். எது சிறந்தது?",
+            },
+        )
+    if clarify_type == "schedule_deferral":
+        return _pick(
+            lang,
+            {
+                "en": "Sure — what day (today up to +3 days, excluding Sundays) and slot (morning, afternoon, or evening) would you prefer for delivery?",
+                "hi": "ज़रूर — आप डिलीवरी किस दिन (आज से 3 दिन के भीतर, रविवार छोड़कर) और किस समय (सुबह, दोपहर या शाम) चाहते हैं?",
+                "hinglish": "Bilkul — delivery kis din (aaj se +3 din tak, Sunday chhodkar) aur kis slot (subah, dopahar ya shaam) mein karwayein?",
+                "ta": "சரி — டெலிவரிக்கு எந்த நாள் (+3 நாட்களுக்குள், ஞாயிறு தவிர) மற்றும் நேரம் (காலை, மதியம், மாலை) வேண்டும்?",
+            },
+        )
+    if clarify_type == "out_of_home_schedule":
+        return _pick(
+            lang,
+            {
+                "en": "Got it — when will you be available for delivery? Share a preferred day (tomorrow up to +3 days) and slot (morning, afternoon, or evening).",
+                "hi": "समझ गया — आप डिलीवरी के लिए कब उपलब्ध होंगे? कृपया अपनी पसंद का दिन (कल से 3 दिन तक) और समय (सुबह/दोपहर/शाम) बताएं।",
+                "hinglish": "Samajh gaya — aap delivery ke liye kab available honge? Please preferred din (kal se +3 din) aur slot (subah/dopahar/shaam) batayein.",
+                "ta": "புரிந்தது — நீங்கள் எப்போது டெலிவரிக்கு கிடைப்பீர்கள்? உங்கள் விருப்பமான நாள் (நாளை முதல் +3 நாட்கள்) மற்றும் நேரம் (காலை/மதியம்/மாலை) தெரிவிக்கவும்.",
+            },
+        )
+    if clarify_type == "help_overview":
+        return _pick(
+            lang,
+            {
+                "en": "I can help resolve this failed delivery: tell me a day and slot (morning/afternoon/evening) to reschedule, share a full address with 6-digit pincode, ask for an online payment link, or request order cancellation/human agent help.",
+                "hi": "मैं इस डिलीवरी में मदद कर सकता हूँ: री-शेड्यूल के लिए दिन व समय (सुबह/दोपहर/शाम) बताएं, 6-अंकों के पिनकोड के साथ नया पता दें, ऑनलाइन पेमेंट लिंक मांगें, या ऑर्डर रद्द / एजेंट से बात करें।",
+                "hinglish": "Main is delivery mein madad kar sakta hoon: reschedule ke liye din aur slot (subah/dopahar/shaam) batayein, 6-digit pincode ke saath address dein, online payment link maangein, ya order cancel / human agent se baat karein.",
+                "ta": "இந்த டெலிவரிக்கு நான் உதவ முடியும்: மறு அட்டவணைக்கு நாள்/நேரம் (காலை/மதியம்/மாலை) கூறவும், 6 இலக்க பின்கோடுடன் புதிய முகவரி வழங்கவும், ஆன்லைன் கட்டணம் கேட்கவும், அல்லது ரத்து/மனித உதவி கேட்கவும்.",
+            },
+        )
+    if clarify_type == "cancellation_info":
+        return _pick(
+            lang,
+            {
+                "en": "Asking about cancellation does not cancel your shipment automatically. If you want to cancel and return it to the seller, say 'Cancel my order' and I will confirm with you first — or share a day/slot to reschedule.",
+                "hi": "रद्द करने के बारे में पूछने से आपका ऑर्डर अपने आप रद्द नहीं होता। यदि आप ऑर्डर रद्द करना चाहते हैं, तो 'ऑर्डर रद्द करें' लिखें (हम पहले पुष्टि लेंगे) — या री-शेड्यूल के लिए दिन व समय बताएं।",
+                "hinglish": "Cancel ke baare mein puchne se order apne aap cancel nahi hota. Agar aap cancel karna chahte hain toh 'Cancel order' likhein (hum pehle confirm karenge) — ya delivery reschedule ke liye din/slot batayein.",
+                "ta": "ரத்து பற்றி கேட்பதால் உங்கள் ஆர்டர் தானாக ரத்து ஆகாது. ஆர்டரை ரத்து செய்ய விரும்பினால் 'ஆர்டர் ரத்து' எனக் கூறவும் (முதலில் உறுதிப்படுத்துவோம்) — அல்லது மறு அட்டவணை செய்ய நாள்/நேரம் தெரிவிக்கவும்.",
+            },
+        )
+    return clarify_delivery(lang)

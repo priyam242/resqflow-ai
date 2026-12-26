@@ -241,6 +241,7 @@ export interface IdempotencyRecord {
   action_type: string;
   endpoint: string;
   status: string;
+  execution_state?: string | null;
   http_status: number | null;
   attempt_count: number;
   created_at: string | null;
@@ -255,6 +256,7 @@ export interface ConversationDetail {
     assigned_mode: string;
     reminder_sent: boolean;
     pending_action: string | null;
+    state_version?: number;
     resolved_outcome: string | null;
     llm_calls_count: number;
     estimated_cost_inr: number;
@@ -361,4 +363,12 @@ export interface EvalSummaryResponse {
     ai_cost_note?: string;
   } | null;
   dataset_profile: Record<string, unknown> | null;
+}
+
+export interface CustomerSelection {
+  choice: "schedule" | "return" | "prepaid" | "address" | "agent" | "stop" | "accept" | "decline";
+  revision: number;
+  day?: string;
+  slot?: string;
+  target?: string;
 }

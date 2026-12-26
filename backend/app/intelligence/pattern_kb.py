@@ -15,6 +15,7 @@ from ..models.patterns import ApprovedPattern, PatternCandidate
 from ..safety.pii import (
     ALLOWED_LLM_LANGUAGES,
     ALLOWED_LLM_STATES,
+    CORE_CUE_TAGS,
     MEANINGFUL_CUE_TAGS,
     AllowlistedLlmPayload,
     build_allowlisted_llm_representation,
@@ -64,7 +65,10 @@ class CuePatternSpec(BaseModel):
         deduped = sorted({str(t).strip() for t in self.cue_tags if str(t).strip()})
         if not deduped or any(t not in MEANINGFUL_CUE_TAGS for t in deduped):
             raise ValueError("cue_tags must contain only valid allowlisted cue tags.")
-        self.cue_tags = deduped
+        core = [t for t in deduped if t in CORE_CUE_TAGS]
+        if not core:
+            raise ValueError("cue_tags must include at least one core semantic cue tag.")
+        self.cue_tags = core
         if any(s not in ALLOWED_LLM_STATES for s in self.allowed_states):
             raise ValueError("allowed_states contains unsupported state.")
         if self.has_uncertainty:
@@ -189,7 +193,7 @@ def lookup_approved_pattern(
     if allowlisted is None or allowlisted.has_uncertainty:
         return None
 
-    current_cues = {t for t in allowlisted.cue_tags if t in MEANINGFUL_CUE_TAGS}
+    current_cues = {t for t in allowlisted.cue_tags if t in CORE_CUE_TAGS}
     if not current_cues:
         return None
     candidates = db.scalars(
@@ -316,7 +320,7 @@ def record_pattern_candidate(
     if "date" in slot_data:
         return None
 
-    meaningful_cues = [t for t in payload.cue_tags if t in MEANINGFUL_CUE_TAGS]
+    meaningful_cues = [t for t in payload.cue_tags if t in CORE_CUE_TAGS]
     if not meaningful_cues:
         return None
 

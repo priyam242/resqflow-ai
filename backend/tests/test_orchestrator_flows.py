@@ -268,3 +268,61 @@ def test_gate2_approved_pattern_and_gate3_pii_masked_llm_fallback() -> None:
     assert "Dispatch after sunset" not in candidate.scrubbed_sample
     assert candidate.scrubbed_sample.startswith("cues ")
     db2.close()
+
+
+def test_guided_schedule_requires_matching_fresh_confirmation():
+    import pytest
+    from app.conversation.domain.selection import CustomerSelection, SelectionError
+    writes = []
+
+    def handler(req):
+        writes.append(json.loads(req.content))
+        return httpx.Response(200, json={"status": "reattempt_scheduled"})
+
+    db, ship, orch = _make_orchestrator(handler, preferred_language="hi", today_ist=date(2026, 12, 26))
+    conv, _ = orch.start_outreach(ship)
+
+    def turn(choice, **kwargs):
+        sel = CustomerSelection(choice=choice, revision=kwargs.pop("revision", conv.state_version), **kwargs)
+        return asyncio.run(orch.handle_customer_message(conv, ship, "", selection=sel))
+
+    with pytest.raises(SelectionError):
+        turn("schedule", day="2026-12-27", slot="morning")
+    turn("schedule", day="2026-12-28", slot="evening")
+    assert conv.pending_action == "reattempt" and not writes
+    revision = conv.state_version
+    with pytest.raises(SelectionError):
+        turn("accept", target="rto")
+    assert not writes
+    turn("accept", target="reattempt")
+    assert conv.resolved_outcome == "reattempt"
+    with pytest.raises(SelectionError):
+        turn("accept", target="reattempt", revision=revision)
+    assert len(writes) == 1
+    assert writes[0]["slot"] == "evening" and writes[0]["date"] == "2026-12-28"
+    db.close()
+
+
+def test_guided_demo_decline_replay_address_and_stop():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    client = TestClient(app)
+    snap = client.post("/api/demo/sessions").json()
+    path = "/api/demo/sessions/" + snap["session_id"] + "/messages"
+    key = "demo-en-6"
+
+    def turn(choice, revision, **extra):
+        return client.post(path, json={"conversation_id": key, "selection": dict(choice=choice, revision=revision, **extra)})
+
+    def detail(response):
+        response.raise_for_status()
+        return response.json()["snapshot"]["details"][key]
+
+    assert turn("accept", 1, target="rto").status_code == 409
+    assert turn("return", 1, text="yes").status_code == 422
+    assert detail(turn("return", 1))["conversation"]["pending_action"] == "rto"
+    assert turn("accept", 1, target="rto").status_code == 409
+    assert detail(turn("decline", 2, target="rto"))["conversation"]["pending_action"] is None
+    assert detail(turn("address", 3))["conversation"]["assigned_mode"] == "human"
+    assert turn("return", 4).status_code == 409
+    assert detail(turn("stop", 4))["shipment"]["opted_out"]

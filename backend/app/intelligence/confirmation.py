@@ -131,6 +131,7 @@ _AFFIRMATIVE_EXACT: frozenset[str] = frozenset(
         "हाँ यही सही है",
         "यही सही है",
         "सही है",
+        "जी",
         "हाँ शेड्यूल कर दीजिए",
         "शेड्यूल कर दीजिए",
         "हाँ कन्फर्म कर दो",
@@ -224,8 +225,8 @@ _HUMAN_REQUEST_RE = re.compile(
     r"\b(?:someone|anybody|person|agent|representative)\s+(?:from\s+(?:your\s+)?)?(?:team|support)\s+(?:can\s+)?(?:help|assist|talk|speak|call|connect)\b|"
     r"\b(?:human\s+(?:agent|help|support|supervisor|representative|executive)|live\s+(?:agent|person|human|support)|real\s+(?:person|human)|actual\s+person|customer\s+(?:care|service|support)|support\s+(?:team|executive)|agent\s+please|connect\s+(?:to\s+)?(?:human|agent|support))\b|"
     r"\b(?:(?:agent|operator|customer\s+(?:care|support|service)|support(?:\s+team|\s+executive|\s+karmi)?|representative|(?:kisi\s+)?(?:asli\s+)?(?:insaan|insan|aadmi|admi|karmi)|human|grahak\s+seva(?:\s+adhikari)?)\s+(?:se|ko)\s+(?:baat|bat|connect|call\s+connect|line\s+par\s+lo)|(?:kisi\s+)?(?:insaan|insan|aadmi|admi|representative|karmi)\s+se\s+(?:connect|baat|bat)(?:\s+kar\w*)?|(?:human|agent|insaan|insan|aadmi|admi|support\s+(?:team|executive)|grahak\s+seva(?:\s+adhikari)?)\s+(?:ko\s+|se\s+)?(?:connect\s+kar\w*|line\s+par\s+lo)|(?:agent|human|customer\s+(?:care|support))\s+(?:chahiye|bulao|connect\s+kar\w*))\b|"
-    r"कस्टमर\s*(?:केयर|सपोर्ट(?:\s*(?:टीम|अधिकारी))?)|ग्राहक\s*सेवा(?:\s*(?:अधिकारी|प्रतिनिधि))?|सपोर्ट\s*(?:टीम|कर्मचारी|अधिकारी)|एजेंट\s*(?:से\s*बात|से\s*कनेक्ट|चाहिए)|(?:किसी\s+)?(?:असली\s+)?(?:इंसान|आदमी|व्यक्ति|कर्मचारी|प्रतिनिधि|स्टाफ)\s*(?:से\s+(?:\S+\s+){0,2}(?:बात|कनेक्ट|जोड़)|को\s+(?:\S+\s+){0,2}जोड़)|मानव\s*(?:सहायता|एजेंट)|सुपरवाइजर|"
-    r"மனித\s*(?:உதவி|ஏஜென்ட்)|ஏஜென்[ட்].*?(?:பேச|இணை|$)|ஏஜென்ட(?:ிடம்|ுடன்)?\s*பேச|கஸ்டமர்\s*கேர்|வாடிக்கையாளர்\s*சேவை|பிரதிநிதி\w*|நபரிடம்\s*பேச|மனிதரிடம்\s*பேச"
+    r"कस्टमर\s*(?:केयर|सपोर्ट(?:\s*(?:टीम|अधिकारी))?)|ग्राहक\s*सेवा(?:\s*(?:अधिकारी|प्रतिनिधि))?|सपोर्ट\s*(?:टीम|कर्मचारी|अधिकारी)|एजेंट\s*(?:से\s*(?:\S+\s+){0,2}(?:बात|कनेक्ट|जोड़)|चाहिए)|(?:किसी\s+)?(?:असली\s+)?(?:इंसान|आदमी|व्यक्ति|कर्मचारी|प्रतिनिधि|स्टाफ)\s*(?:से\s+(?:\S+\s+){0,2}(?:बात|कनेक्ट|जोड़)|को\s+(?:\S+\s+){0,2}जोड़)|मानव\s*(?:सहायता|एजेंट)|सुपरवाइजर|"
+    r"மனித\s*(?:உதவி|ஏஜென்ட்|முகவர்[\w\u0B80-\u0BFF]*)|முகவ[\w\u0B80-\u0BFF]*\s*(?:பேச|இணை)|ஏஜென்[ட்].*?(?:பேச|இணை|$)|ஏஜென்ட(?:ிடம்|ுடன்)?\s*பேச|கஸ்டமர்\s*கேர்|வாடிக்கையாளர்\s*சேவை|பிரதிநிதி\w*|நபரிடம்\s*பேச|மனிதரிடம்\s*பேச"
     r")",
     re.IGNORECASE,
 )
@@ -582,7 +583,8 @@ def classify_confirmation_reply(
                 )
                 # Check whether a replacement day appeared AFTER negating an earlier day ("aaj nahi kal").
                 after_neg = re.search(
-                    r"\b(?:aaj|aj|today|kal|kl|tomorrow)\b[^,।]{0,12}\b(?:nahi|nahin|mat|not)\s+(?:kal|kl|parso|prso|tomorrow|day\s+after)",
+                    r"\b(?:aaj|aj|today|kal|kl|tomorrow)\b[^,।]{0,12}\b(?:nahi|nahin|mat|not)\s+(?:kal|kl|parso|prso|tomorrow|day\s+after)"
+                    r"|\b(?:not|no|nahi|nahin)\s+(?:today|aaj|aj)\s*[, ]+(?:tomorrow|kal|kl|parso|prso|day\s+after|monday|tuesday|wednesday|thursday|friday|saturday)\b",
                     text,
                     re.IGNORECASE,
                 )

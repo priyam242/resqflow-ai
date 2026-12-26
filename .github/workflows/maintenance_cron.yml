@@ -6,6 +6,9 @@ on:
     - cron: "*/15 * * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: resqflow-maintenance-tick
   cancel-in-progress: false
@@ -13,7 +16,9 @@ concurrency:
 jobs:
   trigger-maintenance:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Total worst-case budget (~560s: 20s setup + 360s warmup + 45s /api/ready + 120s POST + 15s validate)
+    # remains cleanly under 720s (12m) with a 160s safety margin.
+    timeout-minutes: 12
     steps:
       - name: Checkout repository for response validator
         uses: actions/checkout@v4
@@ -28,27 +33,44 @@ jobs:
             exit 1
           fi
 
-      - name: Wake dormant Render instance safely via bounded read-only GET /api/health
+      - name: Wake dormant Render instance and verify /api/ready within explicit deadline budget
         env:
           RESQFLOW_APP_URL: ${{ vars.RESQFLOW_APP_URL }}
         run: |
           HEALTH_URL="${RESQFLOW_APP_URL%/}/api/health"
+          READY_URL="${RESQFLOW_APP_URL%/}/api/ready"
+          WARMUP_BUDGET_S=360
+          DEADLINE_EPOCH=$(( $(date +%s) + WARMUP_BUDGET_S ))
           WOKEN=0
           HC="000"
           LAST_RC=0
-          BACKOFFS="5 5 8 8 10 10 12 12 15 15 15 15 15 15 15 15 15 15"
+          # Include enough intervals to reach the deadline even on instant 502s.
+          BACKOFFS="5 5 8 8 10 10 12 12"
+          for ((i=0; i <= WARMUP_BUDGET_S/15; i++)); do
+            BACKOFFS="$BACKOFFS 15"
+          done
           ATTEMPT=0
           for WAIT_SEC in $BACKOFFS; do
+            NOW_EPOCH=$(date +%s)
+            REMAINING=$(( DEADLINE_EPOCH - NOW_EPOCH ))
+            if [ "$REMAINING" -le 0 ]; then
+              echo "Warmup deadline (${WARMUP_BUDGET_S}s) reached cleanly."
+              break
+            fi
+            PROBE_TIMEOUT=15
+            if [ "$REMAINING" -lt "$PROBE_TIMEOUT" ]; then
+              PROBE_TIMEOUT="$REMAINING"
+            fi
             ATTEMPT=$((ATTEMPT + 1))
             set +e
-            OUT=$(curl -sS -o /dev/null -w "%{http_code} %{time_total}" --max-time 25 "$HEALTH_URL" 2>&1)
+            OUT=$(curl -sS -o /dev/null -w "%{http_code} %{time_total}" --max-time "$PROBE_TIMEOUT" "$HEALTH_URL" 2>&1)
             CURL_RC=$?
             set -e
             LAST_RC=$CURL_RC
             if [ "$CURL_RC" -eq 0 ]; then
               HC="${OUT%% *}"
               TIME_S="${OUT#* }"
-              echo "Warmup attempt $ATTEMPT -> HTTP $HC (${TIME_S}s, curl_rc=0)"
+              echo "Warmup attempt $ATTEMPT -> HTTP $HC (${TIME_S}s, curl_rc=0, rem=${REMAINING}s)"
               if [ "$HC" = "200" ]; then
                 WOKEN=1
                 break
@@ -59,12 +81,50 @@ jobs:
               fi
             else
               HC="000"
-              echo "Warmup attempt $ATTEMPT -> transport/curl error (curl_rc=$CURL_RC)"
+              echo "Warmup attempt $ATTEMPT -> network/curl error (curl_rc=$CURL_RC, rem=${REMAINING}s)"
             fi
-            sleep "$WAIT_SEC"
+            AFTER_EPOCH=$(date +%s)
+            SLEEP_MAX=$(( DEADLINE_EPOCH - AFTER_EPOCH ))
+            if [ "$SLEEP_MAX" -le 1 ]; then
+              break
+            fi
+            SLEEP_DUR="$WAIT_SEC"
+            if [ "$SLEEP_MAX" -le "$SLEEP_DUR" ]; then
+              SLEEP_DUR=$((SLEEP_MAX - 1))
+            fi
+            sleep "$SLEEP_DUR"
           done
           if [ "$WOKEN" != "1" ]; then
-            echo "::error::Render instance did not return HTTP 200 on /api/health after $ATTEMPT bounded warmup attempts (last HTTP $HC, curl_rc=$LAST_RC); aborting before maintenance POST."
+            echo "::error::Render instance did not return HTTP 200 on /api/health within ${WARMUP_BUDGET_S}s across $ATTEMPT attempts (last HTTP $HC, curl_rc=$LAST_RC); aborting before maintenance POST."
+            exit 1
+          fi
+
+          # Bounded /api/ready DB verification (max ~45s) before triggering maintenance POST.
+          READY_OK=0
+          READY_RC=0
+          READY_HTTP="000"
+          for R_ATTEMPT in 1 2 3; do
+            set +e
+            R_OUT=$(curl -sS -o /dev/null -w "%{http_code} %{time_total}" --max-time 10 "$READY_URL" 2>&1)
+            READY_RC=$?
+            set -e
+            if [ "$READY_RC" -eq 0 ]; then
+              READY_HTTP="${R_OUT%% *}"
+              echo "Readiness attempt $R_ATTEMPT -> HTTP $READY_HTTP (${R_OUT#* }s)"
+              if [ "$READY_HTTP" = "200" ]; then
+                READY_OK=1
+                break
+              fi
+            else
+              READY_HTTP="000"
+              echo "Readiness attempt $R_ATTEMPT -> transport error (curl_rc=$READY_RC)"
+            fi
+            if [ "$R_ATTEMPT" -lt 3 ]; then
+              sleep 5
+            fi
+          done
+          if [ "$READY_OK" != "1" ]; then
+            echo "::error::Database readiness /api/ready failed (last HTTP $READY_HTTP, curl_rc=$READY_RC); aborting maintenance POST."
             exit 1
           fi
 

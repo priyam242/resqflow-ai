@@ -211,6 +211,7 @@ export const ShipmentIntelligence: React.FC<ShipmentIntelligenceProps> = ({ deta
                     </span>
                     <Badge tone={recMeta.tone}>
                       {rec.status}
+                      {rec.execution_state && rec.execution_state !== "SUCCEEDED" ? ` · ${rec.execution_state}` : ""}
                       {rec.http_status ? ` · HTTP ${rec.http_status}` : ""}
                     </Badge>
                   </div>

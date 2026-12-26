@@ -1,3 +1,4 @@
+import type { CustomerSelection } from "./types";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Bell, CheckCircle2, X } from "lucide-react";
 import {
@@ -95,7 +96,6 @@ export default function App() {
   const [langFilter, setLangFilter] = useState("");
   const [modeFilter, setModeFilter] = useState("");
 
-  const [customerInput, setCustomerInput] = useState("");
   const [opsInput, setOpsInput] = useState("");
   const [opsAction, setOpsAction] = useState("");
   const [opsReattemptDate, setOpsReattemptDate] = useState(() => getIstDatePlusDays(1));
@@ -599,7 +599,6 @@ export default function App() {
       applyDemoSnapshot(snap, selectedId);
       setPatterns(structuredClone(INITIAL_DEMO_PATTERNS));
       setBrands(structuredClone(INITIAL_DEMO_BRANDS));
-      setCustomerInput("");
       setOpsInput("");
       setBanner("Demo state reset cleanly to initial synthetic shipments.");
     } catch (err) {
@@ -689,28 +688,30 @@ export default function App() {
     }
   };
 
-  const handleCustomerReply = async (presetText?: string) => {
+  const handleCustomerReply = async (selection: CustomerSelection) => {
     const targetId = selectedIdRef.current;
-    const payloadText = (presetText ?? customerInput).trim();
-    if (!targetId || !payloadText || busy || replyInFlightRef.current) return;
+    if (!targetId || busy || replyInFlightRef.current) return;
     replyInFlightRef.current = true;
     setBusy(true);
     setErrorMsg(null);
     try {
       if (demoMode) {
-        let activeSid = demoSessionId;
+        const activeSid = demoSessionId;
         if (!activeSid) {
           const fresh = await api.createDemoSession();
-          activeSid = fresh.session_id;
+          applyDemoSnapshot(fresh, selectedIdRef.current);
+          setBanner("Review the new demo session before sending.");
+          return;
         }
         let res;
         try {
-          res = await api.sendDemoCustomerReply(activeSid, targetId, payloadText);
+          res = await api.sendDemoCustomerReply(activeSid, targetId, selection);
         } catch (innerErr) {
           if (innerErr instanceof ApiError && innerErr.status === 404) {
             const recreated = await api.createDemoSession();
-            setBanner("Demo session expired or restarted — started a fresh isolated demo session.");
-            res = await api.sendDemoCustomerReply(recreated.session_id, targetId, payloadText);
+            applyDemoSnapshot(recreated, selectedIdRef.current);
+            setBanner("Demo session expired. Review the new conversation before sending again.");
+            return;
           } else {
             throw innerErr;
           }
@@ -723,22 +724,39 @@ export default function App() {
           } else if (res.decision_intent === "human_mode_logged") {
             setBanner("Human Takeover active — AI auto-reply suppressed cleanly.");
           }
-          if (!presetText) setCustomerInput("");
         }
         return;
       }
 
-      await api.simulateCustomerReply(targetId, payloadText);
-      const stillSelected = selectedIdRef.current === targetId;
-      if (stillSelected && !presetText) {
-        setCustomerInput("");
-      }
+      await api.simulateCustomerReply(targetId, selection);
       await loadOpsData();
       const currentAfterRefresh = selectedIdRef.current;
       if (currentAfterRefresh) {
         await loadDetail(currentAfterRefresh);
       }
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        if (demoMode && demoSessionId) {
+          try {
+            const refreshed = await api.getDemoSession(demoSessionId);
+            applyDemoSnapshot(refreshed, selectedIdRef.current);
+          } catch (refreshErr) {
+            if (refreshErr instanceof ApiError && refreshErr.status === 404) {
+              const recreated = await api.createDemoSession();
+              applyDemoSnapshot(recreated, selectedIdRef.current);
+            }
+          }
+        } else if (!demoMode) {
+          try {
+            await loadOpsData();
+            if (selectedIdRef.current) {
+              await loadDetail(selectedIdRef.current);
+            }
+          } catch {
+            // Preserve the conflict message if background refresh fails.
+          }
+        }
+      }
       setErrorMsg(
         err instanceof Error
           ? err.message
@@ -1225,16 +1243,6 @@ export default function App() {
             <span className="truncate">{errorMsg}</span>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {activePage === "ops" && customerInput.trim() && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleCustomerReply()}
-                className="rounded-md border border-red-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:bg-red-950 dark:text-red-200"
-              >
-                Retry
-              </button>
-            )}
             <button
               type="button"
               onClick={() => setErrorMsg(null)}
@@ -1271,7 +1279,6 @@ export default function App() {
           reasonFilter={reasonFilter}
           langFilter={langFilter}
           modeFilter={modeFilter}
-          customerInput={customerInput}
           opsInput={opsInput}
           opsAction={opsAction}
           opsReattemptDate={opsReattemptDate}
@@ -1290,8 +1297,9 @@ export default function App() {
           onSelectConversation={setSelectedId}
           onClearSelection={() => setSelectedId(null)}
           onBootstrapSandbox={() => void handleBootstrap()}
-          onCustomerInputChange={setCustomerInput}
-          onSendSimulatedCustomerReply={(t) => void handleCustomerReply(t)}
+          onSendSimulatedCustomerReply={(t) => {
+            if (detail?.conversation.id === selectedIdRef.current) void handleCustomerReply(t);
+          }}
           onOpsInputChange={setOpsInput}
           onOpsActionChange={setOpsAction}
           onOpsReattemptDateChange={setOpsReattemptDate}
