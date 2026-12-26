@@ -26,12 +26,23 @@ const copy = {
   hinglish: ["Option chunein","Delivery badlein","Online pay karein","Address ki help lein","Agent se baat karein","Order cancel karein","Messages band karein","Aage badhein","Din (IST)","Samay","Subah","Dopahar","Shaam","Confirm karein","Wapas","Messages band hain"],
   ta: ["தேர்வு செய்யவும்","விநியோகத்தை மாற்று","இணையத்தில் செலுத்து","முகவரி உதவி","முகவரிடம் பேசு","ஆர்டரை ரத்து செய்","அறிவிப்புகளை நிறுத்து","தொடரவும்","தேதி (IST)","நேரம்","காலை","மதியம்","மாலை","உறுதி செய்","பின்செல்","அறிவிப்புகள் நிறுத்தப்பட்டன"],
 };
+const addressCopy = {
+  en: ["Update address", "Flat, building and street", "Nearby landmark", "City", "6-digit pincode", "Review address", "Enter a valid 6-digit pincode."],
+  hi: ["पता बदलें", "मकान, इमारत और गली", "पास की पहचान", "शहर", "6 अंकों का पिनकोड", "पता जाँचें", "सही 6 अंकों का पिनकोड डालें।"],
+  hinglish: ["Address badlein", "Flat, building aur gali", "Paas ka landmark", "Shehar", "6-digit pincode", "Address check karein", "Sahi 6-digit pincode daalein."],
+  ta: ["முகவரியை மாற்று", "வீடு, கட்டிடம், தெரு", "அருகிலுள்ள அடையாளம்", "நகரம்", "6 இலக்க அஞ்சல் குறியீடு", "முகவரியைச் சரிபார்", "சரியான 6 இலக்க அஞ்சல் குறியீட்டை உள்ளிடவும்."],
+};
+const emptyAddress = { line1: "", landmark: "", city: "", pincode: "" };
 const choices = ["schedule","prepaid","address","agent","return","stop"] as const;
 export function QuickReplies({ pending, send, disabled, revision, language, inactive, optedOut }: {
   pending: string | null; send: (selection: CustomerSelection) => void; disabled: boolean;
   revision?: number; language: string | null; inactive: boolean; optedOut: boolean;
 }) {
   const [choice, choose] = useState<typeof choices[number] | "">("");
+  const [address, setAddress] = useState(emptyAddress);
+  const a = addressCopy[language as keyof typeof addressCopy] ?? addressCopy.en;
+  const pinOk = /^[1-9][0-9]{5}$/.test(address.pincode);
+  const addressOk = pinOk && address.line1.trim().length >= 3 && address.landmark.trim().length >= 2 && address.city.trim().length >= 2;
   const [day, setDay] = useState("");
   const [slot, setSlot] = useState("");
   const t = copy[language as keyof typeof copy] ?? copy.en;
@@ -60,10 +71,10 @@ export function QuickReplies({ pending, send, disabled, revision, language, inac
     {legend}
     <div className="flex flex-wrap items-center gap-1">
       <select aria-label="Customer action" className={neutral+" min-w-0 max-w-full flex-1 basis-36"} value={choice}
-        onChange={e => { choose(e.target.value as typeof choice); setDay(""); setSlot(""); }}>
+        onChange={e => { choose(e.target.value as typeof choice); setDay(""); setSlot(""); setAddress(emptyAddress); }}>
         <option value="">{t[0]}</option>
         {choices.map((c,i) =>
-          <option key={c} value={c}>{t[i+1]}</option>)}
+          <option key={c} value={c}>{c === "address" ? a[0] : t[i+1]}</option>)}
       </select>
       {choice === "schedule" && <>
         <select aria-label="Delivery date (IST)" className={neutral} value={day} onChange={e => setDay(e.target.value)}>
@@ -75,7 +86,23 @@ export function QuickReplies({ pending, send, disabled, revision, language, inac
           {["morning","afternoon","evening"].map((s,i) => <option key={s} value={s}>{t[10+i]}</option>)}
         </select>
       </>}
-      {choice && <button type="button" className={choice === "stop" ? danger : primary} disabled={!valid}
+      {choice === "address" && <div className="my-1 grid basis-full grid-cols-2 gap-2">
+        {(["line1","landmark","city","pincode"] as const).map((key,i) => (
+          <label key={key} className={"min-w-0 text-xs font-medium " + (i < 2 ? "col-span-2" : "")}>
+            {a[i+1]}
+            <input required autoComplete="off" value={address[key]} minLength={[3,2,2,6][i]}
+              maxLength={[160,80,80,6][i]} inputMode={i === 3 ? "numeric" : "text"}
+              aria-invalid={i === 3 && !!address.pincode && !pinOk}
+              className="mt-1 block min-h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm focus:ring-2 focus:ring-indigo-500 dark:border-slate-600 dark:bg-slate-900"
+              onChange={e => setAddress({...address, [key]: e.target.value})}/>
+          </label>
+        ))}
+        {address.pincode && !pinOk && <p role="alert" className="col-span-2 text-xs text-rose-600 dark:text-rose-300">{a[6]}</p>}
+        <button type="button" className={neutral} onClick={() => send({choice:"address",revision})}>{t[3]}</button>
+        <button type="button" className={primary} disabled={!addressOk}
+          onClick={() => send({choice:"address",revision,address})}>{a[5]}</button>
+      </div>}
+      {choice && choice !== "address" && <button type="button" className={choice === "stop" ? danger : primary} disabled={!valid}
         onClick={() => send({choice,revision,...(choice === "schedule" ? {day,slot} : {})})}>
         {choice === "stop" ? t[6] : t[7]}</button>}
     </div>

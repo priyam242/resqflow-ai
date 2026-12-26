@@ -36,10 +36,10 @@ def initial_outreach(
         return _pick(
             lang,
             {
-                "en": f"Hi! Delivery for {brand_label}{amount_note} failed due to an address issue. Choose Address help for the full address, landmark and 6-digit pincode check. Choose STOP to opt out.",
-                "hi": f"नमस्ते! पते की वजह से {brand_label}{amount_note} की डिलीवरी नहीं हुई। पूरा पता, लैंडमार्क और 6-अंकों का पिनकोड जाँचने के लिए पते की मदद चुनें। संदेश बंद करने के लिए STOP चुनें।",
-                "hinglish": f"Namaste! {brand_label}{amount_note} ki delivery address issue ki wajah se nahi ho paayi. Address, landmark aur 6-digit pincode check ke liye Address help chunein. Opt out ke liye STOP chunein.",
-                "ta": f"வணக்கம்! முகவரி சிக்கலால் {brand_label}{amount_note} டெலிவரி செய்ய முடியவில்லை. முகவரி, அடையாளம் மற்றும் 6 இலக்க பின்கோடைச் சரிபார்க்க முகவரி உதவியைத் தேர்வு செய்யவும். நிறுத்த STOP என்பதைத் தேர்வு செய்யவும்.",
+                "en": f"Hi! Delivery for {brand_label}{amount_note} failed due to an address issue. Choose Update address for the full address, landmark and 6-digit pincode check. Choose STOP to opt out.",
+                "hi": f"नमस्ते! पते की वजह से {brand_label}{amount_note} की डिलीवरी नहीं हुई। पूरा पता, लैंडमार्क और 6-अंकों का पिनकोड जाँचने के लिए “पता बदलें” चुनें। संदेश बंद करने के लिए STOP चुनें।",
+                "hinglish": f"Namaste! {brand_label}{amount_note} ki delivery address issue ki wajah se nahi ho paayi. Address, landmark aur 6-digit pincode check ke liye “Address badlein” chunein. Opt out ke liye STOP chunein.",
+                "ta": f"வணக்கம்! முகவரி சிக்கலால் {brand_label}{amount_note} டெலிவரி செய்ய முடியவில்லை. முகவரி, அடையாளம் மற்றும் 6 இலக்க பின்கோடைச் சரிபார்க்க “முகவரியை மாற்று” என்பதைத் தேர்வு செய்யவும். நிறுத்த STOP என்பதைத் தேர்வு செய்யவும்.",
             },
         )
     if reason == "COD_NOT_READY":

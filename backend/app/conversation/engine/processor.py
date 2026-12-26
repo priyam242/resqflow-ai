@@ -995,7 +995,13 @@ def process_turn(
         ctx.confirmation_status = "required_pending"
         next_st = authorize_transition(stage, ConversationStage.AWAITING_CONFIRMATION)
         ctx.state_version += 1
-        reply = templates.confirm_address(draft["line1"], draft["landmark"], final_city, valid_pin, lang)
+        if guided:
+            prompt = {"en": "Confirm this delivery address?", "hi": "इस पते पर डिलीवरी की पुष्टि करें?",
+                      "hinglish": "Is address par delivery confirm karein?",
+                      "ta": "இந்த முகவரிக்கு விநியோகத்தை உறுதிப்படுத்தவா?"}[lang]
+            reply = f"{prompt} {draft['line1']}, {draft['landmark']}, {final_city} – {valid_pin}"
+        else:
+            reply = templates.confirm_address(draft["line1"], draft["landmark"], final_city, valid_pin, lang)
         return ConversationDecision(
             next_stage=next_st,
             legacy_state="awaiting_confirmation",

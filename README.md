@@ -7,11 +7,11 @@ AI-powered failed-delivery Cash-on-Delivery (COD) recovery platform for the **In
 ## Project Overview & Business Problem
 Approximately **18%** of Cash-on-Delivery (COD) shipments fail on the first attempt across 2,000 D2C brands, driving a **31%** pilot Return-to-Origin (RTO) baseline and **INR 150–200** loss per returned shipment. A 40-person operations desk calling manually reaches only ~35% of customers. **ResQFlow AI** automates multilingual WhatsApp-style outreach (English, Devanagari Hindi, Hinglish, and Tamil) via a deterministic safety-first **3-Gate Adaptive Intelligence** architecture, executes consent-gated idempotent TMS updates with lost-response reconciliation, and provides a responsive light/dark Global-Admin Operations Console (`React + Vite + Tailwind`) with Human Takeover and simulated Voice IVR preview.
 
-## Phase 9 · Dropdown-only customer controls
+## Phase 9 · Guided customer controls
 
-Build the frontend and backend together with CONVERSATION_ENGINE_VERSION=v2. Open Explore Demo, then Live Operations and select DEMOAWB00006. Choose an action and continue. Review the proposal before confirming. Go back discards it. Address help requests a human. Select Stop notifications and press the matching button to opt out.
+Build the frontend and backend together with CONVERSATION_ENGINE_VERSION=v2. Open Explore Demo, then Live Operations and select DEMOAWB00006. Choose an action and continue. Review the proposal before confirming. Go back discards it. Choose Update address and enter the street, landmark, city and six-digit pincode. Review the proposed address before confirming. Address help still requests a human. The demo checks synthetic serviceability and simulates write-back. Select Stop notifications and press the matching button to opt out.
 
-The existing Ops console can still send operator messages. The two official evaluation endpoints keep their text contract. See [guided architecture](ARCHITECTURE.md) for the state and consent rules. AI assistance covered implementation, test design, local verification and documentation for this revision.
+The existing Ops console can still send operator messages. The two official evaluation endpoints keep their text contract. See [guided architecture](ARCHITECTURE.md) for the state and consent rules. AI assistance covered implementation, test design, local verification and documentation for this revision, including the address form, operator retry protection and deployment revision check.
 
 ## Text interpretation overview
 ```text
