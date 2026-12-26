@@ -327,10 +327,21 @@ _RTO_PAUSE = re.compile(
 )
 
 
+# Negation in a completed refusal clause targets the parcel or the original
+# purchase. Preserve all later clauses for cancellation and safety checks.
+_REFUSAL_PREFIX = re.compile(
+    r"^(?:(?:i\s+)?(?:don't|dont|do not)\s+want\s+(?:it|this|(?:this|the|my)\s+(?:order|parcel|shipment))"
+    r"(?:\s+(?:anymore|any more|now))?|(?:maine\s+)?order\s+(?:hi\s+)?(?:nahi|nahin|nhi)\s+kiya(?:\s+tha)?)"
+    r"\s*[,.;!।]+\s*(?=(?:please\s+)?(?:cancel|return|rto)\b)", re.I
+)
+
+
 def rto_conflict(text: str, *, pending: bool) -> bool:
     from .normalization import normalize_customer_text
     for value in (text, normalize_customer_text(text).normalized_text):
         value = " ".join(value.lower().replace("’", "'").split())
+        if not pending:
+            value = _REFUSAL_PREFIX.sub("", value, count=1)
         if _RTO_CONFLICT.search(value) or (pending and _RTO_PAUSE.search(value)):
             return True
     return False
