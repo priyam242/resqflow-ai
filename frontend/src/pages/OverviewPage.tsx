@@ -96,14 +96,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     physical_delivery_confirmed: metrics.confirmed_deliveries_count,
   };
 
-  const humanRate =
-    metrics.human_intervention_rate_pct !== null &&
-    metrics.human_intervention_rate_pct !== undefined
-      ? `${metrics.human_intervention_rate_pct}%`
-      : metrics.total_shipments > 0
-      ? `${((metrics.human_escalated_count / metrics.total_shipments) * 100).toFixed(1)}%`
-      : "N/A";
-
   const respondentActionRate =
     metrics.customer_responded_count && metrics.customer_responded_count > 0
       ? ((metrics.actioned_count / metrics.customer_responded_count) * 100).toFixed(1)
@@ -188,11 +180,10 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           accentClass="text-red-600 dark:text-red-400"
         />
         <KpiCard
-          title="Human Intervention"
-          value={metrics.human_escalated_count}
-          unit={humanRate !== "N/A" ? `(${humanRate})` : undefined}
-          subtitle="Timeouts & ops takeovers"
-          tooltip="Conversations assigned to Human Operations from no-reply timeouts, abuse/escalation rules, or manual takeover (even before an operator sends a message)."
+          title="Operator Replies"
+          value={metrics.operator_replied_count ?? "N/A"}
+          subtitle={`No reply after reminder · ${metrics.no_reply_waiting_count ?? "N/A"}`}
+          tooltip="Conversations with at least one operator message. The separate timeout count shows threads currently waiting after one reminder."
           icon={UserCog}
           accentClass="text-amber-600 dark:text-amber-400"
         />

@@ -34,6 +34,8 @@ export interface OpsMetrics {
   rto_count: number;
   opted_out_count: number;
   human_escalated_count: number;
+  no_reply_waiting_count?: number;
+  operator_replied_count?: number;
   human_intervention_rate_pct?: number | null;
   contact_rate_pct: number | null;
   median_time_to_resolve_minutes: number | null;

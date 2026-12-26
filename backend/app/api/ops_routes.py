@@ -344,6 +344,8 @@ def get_ops_metrics(
         "rto_count": rto_count,
         "opted_out_count": opted_out_count,
         "human_escalated_count": human_escalated_count,
+        "no_reply_waiting_count": sum(c.state == "escalated_no_reply" for c in conversations),
+        "operator_replied_count": len({m.conversation_id for m in messages if m.sender == "ops"}),
         "human_intervention_rate_pct": human_intervention_rate_pct,
         "contact_rate_pct": contact_rate_pct,
         "median_time_to_resolve_minutes": median_resolve_min,
@@ -574,7 +576,7 @@ def takeover_conversation(
     db: Session = Depends(get_db_session),
 ) -> dict[str, str]:
     """Transfer conversation control from AI to human operations desk."""
-    conv = db.get(Conversation, conversation_id)
+    conv = db.get(Conversation, conversation_id, with_for_update=True)
     if conv is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
     ship = db.get(Shipment, conv.shipment_id)
@@ -610,7 +612,7 @@ def release_conversation(
     db: Session = Depends(get_db_session),
 ) -> dict[str, str]:
     """Return conversation control from human operator back to AI without losing opt-out or pending state."""
-    conv = db.get(Conversation, conversation_id)
+    conv = db.get(Conversation, conversation_id, with_for_update=True)
     if conv is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
     ship = db.get(Shipment, conv.shipment_id)
@@ -627,6 +629,9 @@ def release_conversation(
         now_utc=utc_now(),
     )
     conv.assigned_mode = "ai"
+    if next_state == "awaiting_reply" and conv.resolved_outcome == "no_reply":
+        conv.resolved_outcome = None
+        conv.resolved_at = None
     conv.state = next_state
     conv.pending_action = next_pa
     conv.pending_payload_json = next_pp
@@ -653,7 +658,7 @@ async def send_operator_message(
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Post a human operator message and optionally execute an idempotent manual TMS write."""
-    conv = db.get(Conversation, conversation_id)
+    conv = db.get(Conversation, conversation_id, with_for_update=True)
     if conv is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
     ship = db.get(Shipment, conv.shipment_id)
@@ -670,6 +675,11 @@ async def send_operator_message(
         )
     )
 
+    # A real operator reply claims a timed-out thread until explicit release.
+    if conv.state == "escalated_no_reply" and conv.resolved_outcome == "no_reply":
+        conv.state = "human_active"
+        conv.assigned_mode = "human"
+        conv.state_version = (conv.state_version or 1) + 1
     executed_action = None
     if body.action:
         if ship.opted_out or conv.resolved_outcome == "opt_out":

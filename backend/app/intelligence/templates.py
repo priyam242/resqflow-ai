@@ -36,40 +36,40 @@ def initial_outreach(
         return _pick(
             lang,
             {
-                "en": f"Hi! Delivery for {brand_label}{amount_note} could not be completed due to an address issue. Please share your complete address with landmark and 6-digit pincode, or reply STOP to opt out.",
-                "hi": f"नमस्ते! {brand_label}{amount_note} की डिलीवरी पते की समस्या के कारण नहीं हो सकी। कृपया पूरा पता, लैंडमार्क और 6-अंकों का पिनकोड भेजें, या बंद करने के लिए STOP लिखें।",
-                "hinglish": f"Namaste! {brand_label}{amount_note} ki delivery address issue ki wajah se nahi ho paayi. Please apna complete address, landmark aur 6-digit pincode bhejein, ya STOP likhein.",
-                "ta": f"வணக்கம்! {brand_label}{amount_note} ஆர்டர் முகவரி சிக்கலால் டெலிவரி செய்ய முடியவில்லை. முழு முகவரி, அடையாளம் மற்றும் 6 இலக்க பின்கோடு அனுப்பவும், அல்லது STOP என பதிலளிக்கவும்.",
+                "en": f"Hi! Delivery for {brand_label}{amount_note} failed due to an address issue. Choose Address help for the full address, landmark and 6-digit pincode check. Choose STOP to opt out.",
+                "hi": f"नमस्ते! पते की वजह से {brand_label}{amount_note} की डिलीवरी नहीं हुई। पूरा पता, लैंडमार्क और 6-अंकों का पिनकोड जाँचने के लिए पते की मदद चुनें। संदेश बंद करने के लिए STOP चुनें।",
+                "hinglish": f"Namaste! {brand_label}{amount_note} ki delivery address issue ki wajah se nahi ho paayi. Address, landmark aur 6-digit pincode check ke liye Address help chunein. Opt out ke liye STOP chunein.",
+                "ta": f"வணக்கம்! முகவரி சிக்கலால் {brand_label}{amount_note} டெலிவரி செய்ய முடியவில்லை. முகவரி, அடையாளம் மற்றும் 6 இலக்க பின்கோடைச் சரிபார்க்க முகவரி உதவியைத் தேர்வு செய்யவும். நிறுத்த STOP என்பதைத் தேர்வு செய்யவும்.",
             },
         )
     if reason == "COD_NOT_READY":
         return _pick(
             lang,
             {
-                "en": f"Hi! Delivery for {brand_label}{amount_note} was missed as cash was not ready. Would you like to schedule a re-attempt (morning/afternoon/evening) or switch to online payment? Reply STOP to opt out.",
-                "hi": f"नमस्ते! {brand_label}{amount_note} की डिलीवरी नकद तैयार न होने से नहीं हो सकी। क्या आप री-अटेम्प्ट (सुबह/दोपहर/शाम) चाहते हैं या ऑनलाइन भुगतान करना चाहेंगे? STOP लिखकर बंद कर सकते हैं।",
-                "hinglish": f"Namaste! {brand_label}{amount_note} ki delivery cash ready na hone se miss hui. Kya aap re-attempt (subah/dopahar/shaam) schedule karenge ya online pay? STOP likhkar opt out kar sakte hain.",
-                "ta": f"வணக்கம்! {brand_label}{amount_note} டெலிவரி பணம் தயாராக இல்லாததால் தவறியது. மறுமுயற்சி (காலை/மதியம்/மாலை) வேண்டுமா அல்லது ஆன்லைனில் செலுத்தலாமா? STOP என அனுப்பலாம்.",
+                "en": f"Hi! Delivery for {brand_label}{amount_note} was missed as cash was not ready. Would you like to schedule a re-attempt (morning/afternoon/evening) or switch to online payment? Choose STOP to opt out.",
+                "hi": f"नमस्ते! {brand_label}{amount_note} की डिलीवरी नकद तैयार न होने से नहीं हो सकी। क्या आप री-अटेम्प्ट (सुबह/दोपहर/शाम) चाहते हैं या ऑनलाइन भुगतान करना चाहेंगे? STOP चुनकर बंद कर सकते हैं।",
+                "hinglish": f"Namaste! {brand_label}{amount_note} ki delivery cash ready na hone se miss hui. Kya aap re-attempt (subah/dopahar/shaam) schedule karenge ya online pay? STOP chunkar opt out kar sakte hain.",
+                "ta": f"வணக்கம்! {brand_label}{amount_note} டெலிவரி பணம் தயாராக இல்லாததால் தவறியது. மறுமுயற்சி (காலை/மதியம்/மாலை) வேண்டுமா அல்லது ஆன்லைனில் செலுத்தலாமா? STOP என்பதைத் தேர்வு செய்யலாம்.",
             },
         )
     if reason == "CUSTOMER_REFUSED":
         return _pick(
             lang,
             {
-                "en": f"Hi! We noticed delivery for {brand_label}{amount_note} was declined. Would you like to reschedule delivery or confirm return/cancellation? Reply STOP to opt out.",
-                "hi": f"नमस्ते! {brand_label}{amount_note} की डिलीवरी अस्वीकार की गई थी। क्या आप दोबारा डिलीवरी चाहते हैं या ऑर्डर वापस (रिटर्न) करना चाहते हैं? STOP लिखकर बंद कर सकते हैं।",
-                "hinglish": f"Namaste! {brand_label}{amount_note} ki delivery decline hui thi. Kya aap re-delivery schedule karna chahenge ya return confirm karein? STOP likhkar opt out kar sakte hain.",
-                "ta": f"வணக்கம்! {brand_label}{amount_note} டெலிவரி மறுக்கப்பட்டது. மீண்டும் டெலிவரி வேண்டுமா அல்லது ஆர்டரை திருப்பி அனுப்பலாமா? STOP என அனுப்பலாம்.",
+                "en": f"Hi! We noticed delivery for {brand_label}{amount_note} was declined. Would you like to reschedule delivery or confirm return/cancellation? Choose STOP to opt out.",
+                "hi": f"नमस्ते! {brand_label}{amount_note} की डिलीवरी अस्वीकार की गई थी। क्या आप दोबारा डिलीवरी चाहते हैं या ऑर्डर वापस (रिटर्न) करना चाहते हैं? STOP चुनकर बंद कर सकते हैं।",
+                "hinglish": f"Namaste! {brand_label}{amount_note} ki delivery decline hui thi. Kya aap re-delivery schedule karna chahenge ya return confirm karein? STOP chunkar opt out kar sakte hain.",
+                "ta": f"வணக்கம்! {brand_label}{amount_note} டெலிவரி மறுக்கப்பட்டது. மீண்டும் டெலிவரி வேண்டுமா அல்லது ஆர்டரை திருப்பி அனுப்பலாமா? STOP என்பதைத் தேர்வு செய்யலாம்.",
             },
         )
 
     return _pick(
         lang,
         {
-            "en": f"Hi! We missed delivering {brand_label}{amount_note}. When should we re-attempt (today to +3 days, morning/afternoon/evening), or reply STOP to opt out?",
-            "hi": f"नमस्ते! {brand_label}{amount_note} की डिलीवरी नहीं हो पाई। कृपया बताएं कि हम कब दोबारा प्रयास करें (आज से 3 दिन के भीतर, सुबह/दोपहर/शाम)? STOP लिखकर बंद कर सकते हैं।",
-            "hinglish": f"Namaste! {brand_label}{amount_note} ki delivery miss ho gayi. Aap kab re-attempt chahenge (aaj se 3 din ke andar, subah/dopahar/shaam)? STOP likhkar opt out kar sakte hain.",
-            "ta": f"வணக்கம்! {brand_label}{amount_note} டெலிவரி தவறிவிட்டது. எப்போது மீண்டும் டெலிவரி செய்யலாம் (இன்று முதல் 3 நாட்களுக்குள், காலை/மதியம்/மாலை)? STOP என அனுப்பலாம்.",
+            "en": f"Hi! We missed delivering {brand_label}{amount_note}. When should we re-attempt (next 3 days, morning/afternoon/evening), or choose STOP to opt out?",
+            "hi": f"नमस्ते! {brand_label}{amount_note} की डिलीवरी नहीं हो पाई। कृपया बताएं कि हम कब दोबारा प्रयास करें (अगले 3 दिनों में, सुबह/दोपहर/शाम)? STOP चुनकर बंद कर सकते हैं।",
+            "hinglish": f"Namaste! {brand_label}{amount_note} ki delivery miss ho gayi. Aap kab re-attempt chahenge (agle 3 din mein, subah/dopahar/shaam)? STOP chunkar opt out kar sakte hain.",
+            "ta": f"வணக்கம்! {brand_label}{amount_note} டெலிவரி தவறிவிட்டது. எப்போது மீண்டும் டெலிவரி செய்யலாம் (இன்று முதல் 3 நாட்களுக்குள், காலை/மதியம்/மாலை)? STOP என்பதைத் தேர்வு செய்யலாம்.",
         },
     )
 
@@ -469,10 +469,10 @@ def single_reminder(lang: LanguageCode) -> str:
     return _pick(
         lang,
         {
-            "en": "Gentle reminder: please reply with your preferred delivery slot or address update so we can complete your shipment, or reply STOP to opt out.",
-            "hi": "अनुस्मारक: कृपया अपने पसंदीदा डिलीवरी समय या नए पते की जानकारी दें, या बंद करने के लिए STOP लिखें।",
-            "hinglish": "Gentle reminder: please apna preferred delivery slot ya updated address batayein taaki delivery complete ho sake, ya STOP likhein.",
-            "ta": "நினைவூட்டல்: உங்கள் டெலிவரி நேரம் அல்லது புதிய முகவரியைப் பகிரவும், அல்லது STOP என அனுப்பவும்.",
+            "en": "Gentle reminder: choose a delivery slot or address help. Choose STOP to opt out.",
+            "hi": "अनुस्मारक: डिलीवरी का समय या पते के लिए मदद चुनें। संदेश बंद करने के लिए STOP चुनें।",
+            "hinglish": "Gentle reminder: delivery slot ya address help chunein. Messages band karne ke liye STOP chunein.",
+            "ta": "நினைவூட்டல்: விநியோக நேரம் அல்லது முகவரி உதவியைத் தேர்வு செய்யவும். செய்திகளை நிறுத்த STOP என்பதைத் தேர்வு செய்யவும்.",
         },
     )
 

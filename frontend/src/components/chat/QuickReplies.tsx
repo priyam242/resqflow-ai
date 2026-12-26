@@ -42,7 +42,9 @@ export function QuickReplies({ pending, send, disabled, revision, language, inac
   const days = deliveryDays();
   const valid = choice && (choice !== "schedule" || (days.some(d => d.value === day) && slot));
   return <fieldset aria-label="Customer options" disabled={disabled} className="min-w-0 space-y-1">
-    <legend className="text-xs font-semibold text-slate-600 dark:text-slate-300">Simulate customer reply</legend>
+    <legend className="text-xs font-semibold text-slate-600 dark:text-slate-300">Simulate customer reply · {({
+      hi: "नीचे विकल्प चुनें", ta: "கீழே தேர்வு செய்யவும்", hinglish: "Neeche option chunein", en: "Select below"
+    } as Record<string,string>)[language ?? "en"] ?? "Select below"}</legend>
     {target && !choice && <div className="flex flex-wrap gap-1">
       {label && <button type="button" className={target === "rto" ? danger : primary}
         onClick={() => send({choice:"accept",target,revision})}>{t[13]} · {label}</button>}

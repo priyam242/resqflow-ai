@@ -123,6 +123,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
 
   const { conversation: conv, shipment: ship, messages } = detail;
   const stateMeta = getStatusMeta(conv.state);
+  const lateReply = conv.state === "escalated_no_reply" && conv.resolved_outcome === "no_reply" && !ship.opted_out;
   const isHumanMode = conv.assigned_mode === "human";
 
   const handleComposerKeyDown = (
@@ -155,7 +156,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               </span>
               <Badge tone="neutral">{formatLanguageLabel(conv.language)}</Badge>
               <Badge tone={isHumanMode ? "indigo" : "emerald"}>
-                {isHumanMode ? "Human Mode" : "AI Mode"}
+                {lateReply ? "Awaiting late reply" : isHumanMode ? "Human Mode" : "AI Mode"}
               </Badge>
               <Badge tone={stateMeta.tone}>{stateMeta.label}</Badge>
             </div>
@@ -538,9 +539,12 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
           </div>
         )}
 
+        {lateReply && <p role="status" className="text-xs text-amber-800 dark:text-amber-300">
+          A new choice resumes this conversation. Previous proposals expire.
+        </p>}
         <QuickReplies key={JSON.stringify([conv.id, conv.state, conv.state_version, conv.pending_action])}
           disabled={busy} revision={conv.state_version} language={conv.language}
-          inactive={isHumanMode || Boolean(conv.resolved_outcome) || conv.state === "resolved"}
+          inactive={!lateReply && (isHumanMode || Boolean(conv.resolved_outcome) || conv.state === "resolved")}
           optedOut={Boolean(ship.opted_out)}
           pending={conv.state === "awaiting_confirmation" ? conv.pending_action : null}
           send={onSendSimulatedCustomerReply} />
