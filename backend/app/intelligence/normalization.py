@@ -32,6 +32,10 @@ _CANONICAL_STEMS: tuple[str, ...] = (
     "cancelling",
     "cancellation",
     "return",
+    "returned",
+    "refuse",
+    "refused",
+    "refusing",
     "refund",
     "order",
     "ordered",
@@ -364,16 +368,16 @@ def _damerau_levenshtein_bounded(a: str, b: str, max_dist: int = 1) -> int:
 
 
 def _consonant_skeleton(word: str) -> str:
-    """Collapse consecutive duplicate letters and drop non-leading vowels for typo resilience."""
+    """Drop non-leading vowels and collapse consecutive duplicate consonants."""
     if not word:
         return ""
-    dedup: list[str] = []
-    for ch in word:
-        if not dedup or dedup[-1] != ch:
+    head = word[0]
+    rest = [c for c in word[1:] if c not in {"a", "e", "i", "o", "u"}]
+    dedup: list[str] = [head]
+    for ch in rest:
+        if ch != dedup[-1]:
             dedup.append(ch)
-    head = dedup[0]
-    rest = [c for c in dedup[1:] if c not in {"a", "e", "i", "o", "u"}]
-    return head + "".join(rest)
+    return "".join(dedup)
 
 
 def _build_unique_skeleton_index() -> dict[str, str]:

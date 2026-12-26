@@ -16,6 +16,7 @@ from .confirmation import (
     normalize_confirmation_text,
 )
 from .language import detect_language
+from .normalization import normalize_customer_text
 from .semantic_interpreter import analyze_customer_semantics
 
 IST_TZ = ZoneInfo("Asia/Kolkata")
@@ -28,6 +29,7 @@ _DELIVERY_NEGATION_RE = re.compile(
     r"\b(?:do\s+not|don't|dont|never|cannot|can't|cant|won't|wont)\b(?:\s+\w+){0,3}\s+\b(?:send|deliver|delivery|attempt|reattempt|come|today|tomorrow|morning|afternoon|evening|\d{4}-\d{2}-\d{2})\b|"
     r"\b(?:will\s+not|won't|wont)\s+be\s+(?:at\s+)?(?:home|here|there|available)\b|"
     r"\b(?:not\s+on|no\s+delivery)\b|"
+    r"\b(?:not|never)\s+(?:on\s+)?(?:today|tomorrow|kal|aaj|parso|morning|afternoon|evening|subah|dopahar|shaam|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|"
     r"\b(?:(?:not\s+at\s+home|not\s+available|available\s+nahi)\s+(?:today|tomorrow|kal|aaj|rah\w+|hoon|hu|hun|on\s+\w+)|(?:ghar\s+(?:pe|par)\s+nahi)\s+(?:rah\w+|hoon|hu|hun|mil\w+)|nahi\s+(?:rah\w+|mil\w+|aa\s+paunga))\b|"
     r"\b(?:today|tomorrow|aaj|kal|parso|morning|afternoon|evening|subah|dopahar|shaam|sham)\b[^,।;.]{0,24}\b(?:mat|na\s+(?:bhej|aana|deliver)|nahi\s+(?:bhej|aana|deliver|karna|rah\w+|mil\w+|hoon|hu|hun)|not)\b|"
     r"\b(?:today|tomorrow|aaj|kal|parso|morning|afternoon|evening|subah|dopahar|shaam|sham)\b(?:\s+(?:ko|mein|me))?\s+\b(?:mat|nahi|nahin|not)\b(?=\s*$|[,.!।?])|"
@@ -62,8 +64,8 @@ _CONTRASTIVE_SLOT_CORRECTION_RE = re.compile(
 
 _NEGATED_CANCEL_RE = re.compile(
     r"(?:"
-    r"\b(?:don't|dont|do\s+not|not|never|no|won't|wont|cannot|can't|cant|refuse|refusing|decline|declining|reject|rejecting|avoid|avoiding|stop(?:\s+the)?)\b(?:\s+\w+){0,6}\s+\b(?:cancel|cancellation|return|rto|send\s+back)\b|"
-    r"\b(?:cancel|cancellation|return|rto|wapas)\b(?:\s+(?:it|order|karna|karni|karne))?\s+\b(?:nahi\s+kar\w*|nahi(?!\s+chahiye)|nahin|mat|not)\b|"
+    r"\b(?:don't|dont|do\s+not|not|never|no|won't|wont|cannot|can't|cant|refuse|refusing|decline|declining|reject|rejecting|avoid|avoiding|stop(?:\s+the)?)\b(?:\s+\w+){0,6}\s+\b(?:cancel(?:l?ed|ing)?|cancellation|return(?:ed|ing)?|rto|send\s+back)\b|"
+    r"\b(?:cancel(?:l?ed)?|cancellation|return(?:ed)?|rto|wapas)\b(?:\s+(?:it|order|karna|karni|karne))?\s+\b(?:nahi\s+kar\w*|nahi(?!\s+chahiye)|nahin|mat|not)\b|"
     r"(?:कैंसिल|कैंसल|रद्द|वापस)(?:\s+(?:करना|करने|बिल्कुल|एकदम|प्लीज|ज़रा|जरा|भी|तो))*\s*(?:नहीं\s*(?:करना|कर\s*दें|चाहिए)?|मत|करने\s+के\s+लिए\s+नहीं)|"
     r"(?:ரத்து|திருப்பி)\s*(?:செய்ய\s*)?(?:வேண்டாம்|இல்லை)"
     r")",
@@ -82,6 +84,7 @@ _META_STOP_OR_NEGATED_ACTION_RE = re.compile(
 
 _POSITIVE_OBJECT_RTO_RE = re.compile(
     r"\b(?:(?:c|k)ancel|return|refus(?:e|ed|ing))\s+(?:this\s+|the\s+|my\s+)?(?:order|parcel|shipment|package|delivery|item|product)(?:\s+back)?\b"
+    r"|\b(?:order|parcel|shipment|package|item)\s+(?:return(?:ed)?|cancel(?:led|ed)?|wapas)(?:\s+(?:karna|kardo|karo|back))?\b"
     r"|\b(?:order|parcel|shipment)\s+(?:c|k)ancel\b.{0,24}\breturn\b"
     r"|\b(?:order|parcel|shipment)\s+வேண்டாம்",
     re.IGNORECASE,
@@ -223,6 +226,9 @@ _RTO_PHRASES = (
     "कैंसल कर दो",
     "कैंसल",
     "वापस करना",
+    "ऑर्डर रद्द",
+    "रद्द करना",
+    "रद्द करें",
     "रद्द करके वापस",
     "रद्द कर दें",
     "ஆர்டர் செய்யவில்லை",
@@ -313,9 +319,14 @@ _LEADING_ADDR_PREFIX_RE = re.compile(
     r"mera address(?: hai)?|"
     r"nava? address|"
     r"naya pata|"
+    r"pata badalna hai\.?|"
+    r"पता बदलना है[।.]?|"
     r"पता गलत है[।.]?|"
     r"मेरा पता\s*:?|"
+    r"नया पता\s*:?|"
     r"முகவரி தவறு[।.]?|"
+    r"முகவரி மாற்றம்\s*:?|"
+    r"புதிய முகவரி\s*:?|"
     r"என் முகவரி\s*:?"
     r")\s*",
     re.IGNORECASE,
@@ -936,15 +947,40 @@ def _extract_structured_address(text: str, default_city: str | None) -> dict[str
         landmark = after_lm.group(1).strip(" ,.-।")
         working = (working[: after_lm.start()] + working[after_lm.end() :]).strip(" ,.-।")
     elif before_lm:
-        landmark = before_lm.group(1).strip(" ,.-।")
-        working = (working[: before_lm.start()] + working[before_lm.end() :]).strip(" ,.-।")
+        candidate_full = before_lm.group(1).strip(" ,.-।")
+        suffix = working[before_lm.end() :]
+        prefix_before = working[: before_lm.start()].strip(" ,.-।")
+        if "," in working[: before_lm.end()] or prefix_before:
+            landmark = candidate_full
+            working = (prefix_before + " " + suffix).strip(" ,.-।")
+        else:
+            # Without a comma separator, keep the street/house number part in line1 and only
+            # pull the trailing 1-2 noun words immediately before के पास / அருகில் as landmark.
+            toks = candidate_full.split()
+            if len(toks) >= 3:
+                landmark = toks[-1]
+                working = (" ".join(toks[:-1]) + " " + suffix).strip(" ,.-।")
+            else:
+                landmark = candidate_full
+                working = suffix.strip(" ,.-।")
 
     line1 = re.sub(r"\s{2,}", " ", working).strip(" ,.-।")
-    if re.fullmatch(
-        r"(?:(?:only|just|sirf|keval|केवल)\s+)*(?:address\s+change|change\s+address|update\s+address|new\s+address|naya\s+address|naya\s+pata|pata\s+change|address|முகவரி\s*மாற்றம்|முகவரி|पता\s*बदल(?:ना\s*है|ें)?|नया\s*पता)(?:\s+(?:only|just|sirf|hai|है))?",
-        line1,
-        re.IGNORECASE,
-    ) or re.fullmatch(r"(?:only|just|sirf|hai|है|pata|address)", line1, re.IGNORECASE):
+    line1_norm = normalize_customer_text(line1).normalized_text
+    if (
+        re.fullmatch(
+            r"(?:(?:only|just|sirf|keval|केवल)\s+)*(?:please\s+|pls\s+|plz\s+)?(?:(?:my|new|wrong|the)\s+)*(?:address\s+change|change\s+(?:my\s+)?address|update\s+(?:my\s+)?address|new\s+address|address\s+is\s+wrong|naya\s+address|naya\s+pata|pata\s+change|address|முகவரி\s*மாற்றம்|முகவரி|पता\s*बदल(?:ना\s*है|ें)?|नया\s*पता)(?:\s+(?:only|just|sirf|hai|है|please|pls|plz|karna\s+hai))?",
+            line1,
+            re.IGNORECASE,
+        )
+        or re.fullmatch(
+            r"(?:(?:only|just|sirf|keval|केवल)\s+)*(?:please\s+|pls\s+|plz\s+)?(?:(?:my|new|wrong|the)\s+)*(?:address\s+change|change\s+(?:my\s+)?address|update\s+(?:my\s+)?address|new\s+address|address\s+is\s+wrong|naya\s+address|naya\s+pata|pata\s+change|address|address\s+karna\s+hai)(?:\s+(?:only|just|sirf|hai|please|karna\s+hai))?",
+            line1_norm,
+            re.IGNORECASE,
+        )
+        or re.fullmatch(r"(?:only|just|sirf|hai|है|pata|address|please|change|update|karna)", line1_norm, re.IGNORECASE)
+    ):
+        line1 = ""
+    if re.search(r"\bwithout\s+pincode\b|\bbina\s+pincode\b", line1_norm, re.IGNORECASE) and not pincode:
         line1 = ""
     return {
         "line1": line1,
@@ -1015,6 +1051,26 @@ def run_rules_engine(
             has_negated_delivery = bool(_DELIVERY_NEGATION_RE.search(match_text)) and not has_contrastive_day and not has_contrastive_slot
     else:
         has_negated_delivery = bool(_DELIVERY_NEGATION_RE.search(match_text)) and not has_contrastive_day and not has_contrastive_slot
+        # Even without comma/conjunction punctuation, an out-of-home-today remark immediately
+        # followed by a positive un-negated future day ("abhi ghar pe ni hu kal ana" / "Monday subah aana") reschedules cleanly.
+        if (
+            has_negated_delivery
+            and req_date is not None
+            and req_date > reference_today
+            and re.search(r"\b(?:abhi\s+)?(?:ghar\s+(?:pe|par)\s+nahi|not\s+(?:at\s+)?home)\b", lower)
+            and not re.search(
+                r"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|kal|parso|tomorrow)\b[^,।;.]{0,18}\b(?:mat|nahi|nahin|not|ghar\s+(?:pe|par)\s+nahi|not\s+(?:at\s+)?home)\b",
+                lower,
+            )
+            and (
+                bool(re.search(r"\b(?:abhi|aaj|today|right\s+now)\b", lower))
+                or not re.search(
+                    r"\b(?:ghar\s+(?:pe|par)\s+nahi(?:\s+(?:hu|hoon|hun|rahoonga|rahu))?|not\s+(?:at\s+)?home|available\s+nahi)\s+(?:on\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|kal|parso|tomorrow)\b",
+                    lower,
+                )
+            )
+        ):
+            has_negated_delivery = False
     has_ambiguity = bool(_AMBIGUOUS_DELIVERY_RE.search(match_text)) or is_alt_dates
     if time_info.is_alternative_choice:
         return RuleMatch(intent="clarify")
@@ -1041,6 +1097,9 @@ def run_rules_engine(
 
     if sem.targeted_clarify_type == "cancel_or_schedule":
         return RuleMatch(intent="clarify", payload={"clarify_type": "cancel_or_schedule"})
+
+    if "attempt_cancellation_targeted_schedule" in sem.reason_codes:
+        return RuleMatch(intent="clarify", payload={"clarify_type": "schedule_deferral"})
 
     has_explicit_rto = bool(_EXPLICIT_RTO_VERB_RE.search(match_text)) and not has_negated_cancel
     has_rto = (

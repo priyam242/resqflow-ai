@@ -271,8 +271,17 @@ _UNCERTAINTY_CUE_RE = re.compile(
     r"(?i)(?:\b(?:maybe|perhaps|might|unsure|not\s+sure|confused|shayad|pata\s+nahi)\b|शायद|पता नहीं|நிச்சயமில்லை)"
 )
 
-_MEANINGFUL_CUE_TAGS = {tag for tag, _ in _ALLOWLISTED_CUE_PATTERNS}
-MEANINGFUL_CUE_TAGS: frozenset[str] = frozenset(_MEANINGFUL_CUE_TAGS)
+_CORE_MEANINGFUL_CUE_TAGS = {tag for tag, _ in _ALLOWLISTED_CUE_PATTERNS}
+_AUXILIARY_SEMANTIC_CUE_TAGS = {
+    "speech_act_question",
+    "speech_act_conditional",
+    "object_order",
+    "mentions_phone_redacted",
+    "mentions_email_redacted",
+}
+_MEANINGFUL_CUE_TAGS = _CORE_MEANINGFUL_CUE_TAGS
+CORE_CUE_TAGS: frozenset[str] = frozenset(_CORE_MEANINGFUL_CUE_TAGS)
+MEANINGFUL_CUE_TAGS: frozenset[str] = frozenset(_CORE_MEANINGFUL_CUE_TAGS | _AUXILIARY_SEMANTIC_CUE_TAGS)
 
 
 @dataclass(frozen=True)
