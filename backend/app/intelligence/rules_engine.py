@@ -310,6 +310,7 @@ _LEADING_ADDR_PREFIX_RE = re.compile(
     r"^(?:"
     r"the address is wrong\.?\s*(?:it is|new address is)?|"
     r"address is wrong\.?\s*(?:it is)?|"
+    r"(?:(?:please|pls)\s+)?(?:update|change|correct)\s+(?:my\s+|the\s+)?address\s+(?:to|as|is)\s*:?|"
     r"my address is|"
     r"full address\s*:?|"
     r"house no(?:\.| number)? is missing\.?|"
@@ -928,6 +929,16 @@ def _extract_structured_address(text: str, default_city: str | None) -> dict[str
 
     working = _LEADING_ADDR_PREFIX_RE.sub("", working).strip(" ,.-।")
 
+    city = (default_city or "").strip()
+    # Separate a final city only after an identifiable landmark, or an explicit city label.
+    prefix, comma, tail = working.rpartition(",")
+    label = re.match(r"^\s*city\s*[:=]\s*", tail, re.IGNORECASE)
+    candidate = (tail[label.end():] if label else tail).strip()
+    has_landmark = re.search(r"\b(?:near|landmark|opposite|opp)\b\s*.+|(?:ke paas|के पास|அருகில்)$", prefix, re.I)
+    if pincode and comma and (label or has_landmark) and re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,3}", candidate):
+        city = candidate
+        working = prefix.strip(" ,.-।")
+
     landmark = ""
     # Pattern A: "<before> near/landmark/opp <landmark_text>"
     after_lm = re.search(
@@ -985,7 +996,7 @@ def _extract_structured_address(text: str, default_city: str | None) -> dict[str
     return {
         "line1": line1,
         "landmark": landmark,
-        "city": (default_city or "").strip(),
+        "city": city,
         "pincode": pincode,
     }
 

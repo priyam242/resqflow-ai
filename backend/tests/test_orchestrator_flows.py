@@ -447,3 +447,24 @@ def test_guided_address_review_validation_and_idempotence():
     assert done["shipment"]["status"] == "address_updated"
     assert len(done["idempotency_records"]) == 1
     assert turn("accept", 5, target="address_update").status_code == 409
+
+
+def test_free_text_address_separates_city_from_street_before_write():
+    writes = []
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"serviceable": True, "pincode": "411021"})
+        writes.append(json.loads(request.content))
+        return httpx.Response(200, json={"status": "address_updated"})
+
+    db, shipment, orch = _make_orchestrator(handler, preferred_language="en", reason_code="ADDRESS_ISSUE")
+    shipment.city = "Mumbai"
+    conv, _ = orch.start_outreach(shipment)
+    text = "Update my address to 73 River Road, Near Blue Park, Pune 411021"
+    asyncio.run(orch.handle_customer_message(conv, shipment, text))
+    assert not writes
+    assert conv.pending_payload_json["city"] == "Pune"
+    asyncio.run(orch.handle_customer_message(conv, shipment, "Yes, correct"))
+    assert writes == [dict(line1="73 River Road", landmark="Blue Park", city="Pune", pincode="411021")]
+    db.close()
