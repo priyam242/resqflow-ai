@@ -20,7 +20,8 @@
     "ta": 100.0
   },
   "gate_resolution_breakdown_pct": {
-    "rule": 60.85,
+    "guardrail": 4.27,
+    "rule": 56.59,
     "template": 39.15
   },
   "is_simulated_offline": true,

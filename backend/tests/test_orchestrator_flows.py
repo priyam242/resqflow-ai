@@ -468,3 +468,15 @@ def test_free_text_address_separates_city_from_street_before_write():
     asyncio.run(orch.handle_customer_message(conv, shipment, "Yes, correct"))
     assert writes == [dict(line1="73 River Road", landmark="Blue Park", city="Pune", pincode="411021")]
     db.close()
+
+
+def test_refusal_scope_preserves_consent_and_conflicting_instructions():
+    from app.intelligence.semantic_interpreter import rto_conflict
+
+    for phrase in ("I do not want this parcel, please return it", "Maine order nahi kiya. Cancel karo"):
+        assert not rto_conflict(phrase, pending=False)
+    for phrase in ("I don't want to return it", "I don't want it, return it only when I ask",
+                   "Maine order hi nahi kiya. Cancel mat karo", "Cancel nahi karna",
+                   "I don't want this, cancel notifications"):
+        assert rto_conflict(phrase, pending=False)
+    assert rto_conflict("wait, not now", pending=True)
