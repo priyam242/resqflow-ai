@@ -309,7 +309,9 @@ def process_turn(
             if stage in {ConversationStage.AWAITING_SLOT, ConversationStage.AWAITING_DATE, ConversationStage.AWAITING_PINCODE}
             else authorize_transition(stage, ConversationStage.AWAITING_REPLY)
         )
-        reply = _pick_clarify_ladder(lang, last_agent_text=last_agent_text)
+        clarify_type = str(interp.entities.get("clarify_type") or "")
+        targeted_primary = templates.clarify_targeted(clarify_type, lang) if clarify_type else None
+        reply = _pick_clarify_ladder(lang, last_agent_text=last_agent_text, primary_reply=targeted_primary)
         ctx.state_version += 1
         return ConversationDecision(
             next_stage=next_st,

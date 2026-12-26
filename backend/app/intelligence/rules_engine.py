@@ -15,6 +15,8 @@ from .confirmation import (
     is_human_request,
     normalize_confirmation_text,
 )
+from .language import detect_language
+from .semantic_interpreter import analyze_customer_semantics
 
 IST_TZ = ZoneInfo("Asia/Kolkata")
 
@@ -88,8 +90,19 @@ _POSITIVE_OBJECT_RTO_RE = re.compile(
 _OBJECT_SHIPMENT_REFUSAL_RE = re.compile(
     r"(?:"
     r"\b(?:don't|dont|do\s+not)\s+want\s+(?:this\s+|the\s+|my\s+)?(?:order|parcel|delivery|shipment|package|item|product|it)\b(?!\s+(?:returned|cancelled|canceled))|"
+    r"\b(?:ab\s+)?nahi\s+lena(?:\s+mujhe)?\b|"
     r"^\s*(?:mujhe\s+|mujhko\s+)?(?:yeh?\s+)?nahi\s+chahiye[\s!.,?]*$|"
     r"^\s*(?:मुझे\s+)?(?:यह\s+)?नहीं\s+चाहिए[\s!.,?।]*$"
+    r")",
+    re.IGNORECASE,
+)
+
+_CANCEL_INFO_QUERY_RE = re.compile(
+    r"(?:"
+    r"\b(?:what\s+happens?\s+if|if\s+i|how\s+(?:do|can)\s+i|will\s+stopping|asked\s+about)\b[^?.\n]{0,40}\b(?:cancel(?:ling|ing|lation)?|rto|return)\b|"
+    r"^\s*can\s+i\s+cancel\b[^?.\n]{0,30}\??\s*$|"
+    r"\b(?:kya\s+hoga|agar\s+mai?n)\b[^?.\n]{0,30}\bcancel\b|"
+    r"\bcancel\s+ke\s+baare\s+mein\b"
     r")",
     re.IGNORECASE,
 )
@@ -828,7 +841,7 @@ def _extract_date_resolution(text: str, today_ist: date) -> tuple[date | None, b
         d2_s, _, d2_val, d2_inv = date_spans[-1]
         between = lower[d1_e:d2_s]
         before_first = lower[:d1_s]
-        if re.search(r"\b(?:nahi|nahin|mat|not|instead|rather|actually|balki)\b|नहीं|मत|வேண்டாம்", between):
+        if re.search(r"\b(?:nahi|nahin|mat|not|instead|rather|actually|balki|ki\s+jagah)\b|नहीं|मत|வேண்டாம்", between):
             return d2_val, d2_inv, False, True, False
         if d1_val != d2_val and re.search(r"\b(?:do\s+not|don't|dont|not|mat|nahi)\b|नहीं|मत|வேண்டாம்", before_first) and not re.search(r"\b(?:do\s+not|don't|dont|not|mat|nahi)\b|नहीं|मत|வேண்டாம்", lower[d2_s:]):
             return d2_val, d2_inv, False, True, False
@@ -952,36 +965,44 @@ def run_rules_engine(
 ) -> RuleMatch | None:
     """Apply Gate 1 deterministic rules based on conversation context and message text."""
     reference_today = today_ist or datetime.now(IST_TZ).date()
-    norm = _normalize_for_match(text)
-    lower = text.strip().lower()
+    raw_text = text or ""
+    sem = analyze_customer_semantics(
+        raw_text,
+        language=detect_language(raw_text, fallback="en"),
+        state=state,
+    )
+    match_text = sem.normalized.normalized_text or raw_text
+    norm = _normalize_for_match(match_text)
+    lower = match_text.strip().lower()
+    raw_lower = raw_text.strip().lower()
 
     # Context 1: Awaiting a corrected 6-digit pincode after rejecting a bad/unserviceable one.
     if state == "awaiting_pincode" and pending_payload:
-        pin_tokens = _PINCODE_TOKEN_RE.findall(text)
+        pin_tokens = _PINCODE_TOKEN_RE.findall(raw_text)
         if pin_tokens:
             street_only_markers = (
                 "house no", "flat", "plot", "sector", "road", "street", "lane", "avenue",
                 "marg", "floor", "apt", "apartment", "gali", "nagar", "colony", "near", "landmark",
                 "ke paas", "के पास", "அருகில்",
             )
-            has_new_street = any(m in lower or m in text for m in street_only_markers)
+            has_new_street = any(m in raw_lower or m in raw_text for m in street_only_markers)
             if has_new_street or not str(pending_payload.get("line1") or "").strip():
-                addr = _extract_structured_address(text, default_city)
+                addr = _extract_structured_address(raw_text, default_city)
                 addr["pincode"] = pin_tokens[-1]
                 return RuleMatch(intent="address_update", payload=addr)
             merged = dict(pending_payload)
             merged["pincode"] = pin_tokens[-1]
             return RuleMatch(intent="address_update", payload=merged)
 
-    # Extract explicit intents so inline overrides inside awaiting_confirmation work cleanly.
-    time_info = extract_time_and_slot(text)
+    # Extract explicit intents cleanly on safe entity-preserving normalized text.
+    time_info = extract_time_and_slot(match_text)
     slot = time_info.slot
-    req_date, explicit_invalid_day, invalid_calendar_date, is_contrast_date_ext, is_alt_dates = _extract_date_resolution(text, reference_today)
-    has_contrastive_day = bool(_CONTRASTIVE_DAY_CORRECTION_RE.search(text)) or is_contrast_date_ext
-    has_contrastive_slot = bool(_CONTRASTIVE_SLOT_CORRECTION_RE.search(text)) or time_info.is_contrastive_correction
+    req_date, explicit_invalid_day, invalid_calendar_date, is_contrast_date_ext, is_alt_dates = _extract_date_resolution(match_text, reference_today)
+    has_contrastive_day = bool(_CONTRASTIVE_DAY_CORRECTION_RE.search(match_text)) or is_contrast_date_ext
+    has_contrastive_slot = bool(_CONTRASTIVE_SLOT_CORRECTION_RE.search(match_text)) or time_info.is_contrastive_correction
     # Check clause-level delivery negation: if multi-clause ends with an un-negated date/slot clause
     # while earlier clauses only negated cancel/prepaid/address/agent/opt-out/other-day, do not block!
-    clauses = [c.strip() for c in re.split(r"[,;।]+|\.(?!\d)|\b(?:but|however|instead|lekin|magar)\b|लेकिन|मगर", text, flags=re.IGNORECASE) if c and c.strip()]
+    clauses = [c.strip() for c in re.split(r"[,;।]+|\.(?!\d)|\b(?:but|however|instead|lekin|magar)\b|लेकिन|मगर", match_text, flags=re.IGNORECASE) if c and c.strip()]
     if len(clauses) >= 2 and (req_date is not None or slot is not None):
         last_clause = clauses[-1]
         last_d, _, _, _, _ = _extract_date_resolution(last_clause, reference_today)
@@ -991,23 +1012,46 @@ def run_rules_engine(
         elif (has_contrastive_day or has_contrastive_slot) and not _DELIVERY_NEGATION_RE.search(last_clause):
             has_negated_delivery = False
         else:
-            has_negated_delivery = bool(_DELIVERY_NEGATION_RE.search(text)) and not has_contrastive_day and not has_contrastive_slot
+            has_negated_delivery = bool(_DELIVERY_NEGATION_RE.search(match_text)) and not has_contrastive_day and not has_contrastive_slot
     else:
-        has_negated_delivery = bool(_DELIVERY_NEGATION_RE.search(text)) and not has_contrastive_day and not has_contrastive_slot
-    has_ambiguity = bool(_AMBIGUOUS_DELIVERY_RE.search(text)) or is_alt_dates
+        has_negated_delivery = bool(_DELIVERY_NEGATION_RE.search(match_text)) and not has_contrastive_day and not has_contrastive_slot
+    has_ambiguity = bool(_AMBIGUOUS_DELIVERY_RE.search(match_text)) or is_alt_dates
     if time_info.is_alternative_choice:
         return RuleMatch(intent="clarify")
     if is_alt_dates:
         return RuleMatch(intent="clarify")
-    has_negated_cancel = bool(_NEGATED_CANCEL_RE.search(text))
-    has_explicit_rto = bool(_EXPLICIT_RTO_VERB_RE.search(text)) and not has_negated_cancel
+    has_negated_cancel = bool(_NEGATED_CANCEL_RE.search(match_text))
+
+    # Re-evaluate targeted semantic interpretation now that explicit date/slot & negation context are known.
+    sem = analyze_customer_semantics(
+        raw_text,
+        language=sem.language,
+        state=state,
+        has_explicit_date_or_slot=(req_date is not None or slot is not None),
+        has_negated_cancel=has_negated_cancel,
+    )
+
+    if sem.referenced_object == "previous_request":
+        if state == "awaiting_confirmation" and pending_action:
+            return RuleMatch(intent="reject_pending")
+        return RuleMatch(intent="clarify", payload={"clarify_type": sem.targeted_clarify_type or "schedule_deferral"})
+
+    if _CANCEL_INFO_QUERY_RE.search(match_text) and not has_negated_cancel:
+        return RuleMatch(intent="clarify", payload={"clarify_type": "cancellation_info"})
+
+    if sem.targeted_clarify_type == "cancel_or_schedule":
+        return RuleMatch(intent="clarify", payload={"clarify_type": "cancel_or_schedule"})
+
+    has_explicit_rto = bool(_EXPLICIT_RTO_VERB_RE.search(match_text)) and not has_negated_cancel
     has_rto = (
         (not has_negated_cancel)
         and (not (has_contrastive_day and not has_explicit_rto))
+        and (sem.referenced_object != "previous_request")
+        and (not (sem.referenced_object == "schedule" and "attempt" in lower))
         and (
-            any(phrase in lower or phrase in text for phrase in _RTO_PHRASES)
-            or bool(_POSITIVE_OBJECT_RTO_RE.search(text))
-            or bool(_OBJECT_SHIPMENT_REFUSAL_RE.search(text))
+            any(phrase in lower or phrase in raw_text for phrase in _RTO_PHRASES)
+            or bool(_POSITIVE_OBJECT_RTO_RE.search(match_text))
+            or bool(_OBJECT_SHIPMENT_REFUSAL_RE.search(match_text))
         )
     )
     has_negated_prepaid = bool(
@@ -1022,7 +1066,7 @@ def run_rules_engine(
         )
     )
     has_prepaid = (not has_negated_prepaid) and any(
-        phrase in lower or phrase in text for phrase in _PREPAID_PHRASES
+        phrase in lower or phrase in raw_text for phrase in _PREPAID_PHRASES
     )
     has_negated_address = bool(
         re.search(
@@ -1045,18 +1089,18 @@ def run_rules_engine(
         and slot is None
         and time_info.exact_time_label is None
         and len([w for w in norm.split() if not re.fullmatch(r"\d{6}", w)]) >= 3
-        and ("," in text or bool(re.search(r"\b\d{1,4}[A-Za-z]?\b", re.sub(r"(?<!\d)\d{6}(?!\d)", "", norm))))
+        and ("," in raw_text or bool(re.search(r"\b\d{1,4}[A-Za-z]?\b", re.sub(r"(?<!\d)\d{6}(?!\d)", "", norm))))
     )
     has_addr_marker = (
-        any(marker in lower or marker in text for marker in _ADDRESS_MARKERS)
+        any(marker in lower or marker in raw_text for marker in _ADDRESS_MARKERS)
         or bool(re.search(r"\b(?:st|rd|blk|chawk|chowk|bldg|society)\b", lower))
         or (bool(re.search(r"\bpata\b", lower)) and not _PATA_UNKNOWN_RE.search(lower))
-        or (bool(re.search(r"(?<![\w\u0900-\u097F])पता(?![\w\u0900-\u097F])", text)) and not _PATA_UNKNOWN_RE.search(text))
+        or (bool(re.search(r"(?<![\w\u0900-\u097F])पता(?![\w\u0900-\u097F])", raw_text)) and not _PATA_UNKNOWN_RE.search(raw_text))
         or has_structured_pin_address
     )
-    if (has_negated_address and not has_six_digit_pin) or _KEEP_OLD_ADDRESS_RE.search(text):
+    if (has_negated_address and not has_six_digit_pin) or _KEEP_OLD_ADDRESS_RE.search(match_text):
         has_addr_marker = False
-        if _KEEP_OLD_ADDRESS_RE.search(text) and pending_action == "address_update":
+        if _KEEP_OLD_ADDRESS_RE.search(match_text) and pending_action == "address_update":
             return RuleMatch(intent="request_new_schedule")
 
     if invalid_calendar_date:
@@ -1135,7 +1179,7 @@ def run_rules_engine(
     # Evaluated BEFORE generic negation/ambiguity/intent rules so contextual pending state is preserved.
     if state == "awaiting_confirmation" and pending_action:
         decision = classify_confirmation_reply(
-            text,
+            match_text,
             pending_action=pending_action,
             pending_payload=pending_payload,
             extracted_slot=slot,
@@ -1159,8 +1203,8 @@ def run_rules_engine(
             return RuleMatch(intent="clarify_pending")
         if decision.category == "CORRECTION":
             if decision.switch_intent == "address_update":
-                addr = _extract_structured_address(text, default_city)
-                if not addr["pincode"] and not re.search(r"\d", text):
+                addr = _extract_structured_address(raw_text, default_city)
+                if not addr["pincode"] and not re.search(r"\d", raw_text):
                     return RuleMatch(intent="request_new_address")
                 return RuleMatch(intent="address_update", payload=addr)
             if decision.switch_intent == "prepaid":
@@ -1218,11 +1262,11 @@ def run_rules_engine(
             date_explicit=True,
         )
 
-    if is_human_request(text):
+    if is_human_request(match_text):
         return RuleMatch(intent="human_request")
 
-    has_negated_human = has_negated_human_mention(text)
-    has_meta_stop_or_refusal = bool(_META_STOP_OR_NEGATED_ACTION_RE.search(text))
+    has_negated_human = has_negated_human_mention(match_text)
+    has_meta_stop_or_refusal = bool(_META_STOP_OR_NEGATED_ACTION_RE.search(match_text))
 
     # Guard against negated cancellation, negated meta-actions, or declined human/prepaid/address
     # without any positive replacement intent/schedule.
@@ -1233,7 +1277,22 @@ def run_rules_engine(
         or (has_negated_address and not has_six_digit_pin)
         or has_meta_stop_or_refusal
     ) and req_date is None and slot is None and not has_rto and not has_prepaid and not has_addr_marker:
+        if re.search(r"\b(?:time|slot|date|schedule)\s+(?:change|badalna|update)\b", lower):
+            return RuleMatch(intent="clarify", payload={"clarify_type": "schedule_deferral"})
         return RuleMatch(intent="clarify")
+
+    # Targeted local semantic clarifications (e.g. "payment abhi nahi hai", "delivery thodi late krdo",
+    # "aj ghar pe ni hu", "bhai mujhe samajh nahi aa raha") before falling back to generic menus.
+    if sem.targeted_clarify_type in {
+        "payment_options",
+        "schedule_deferral",
+        "out_of_home_schedule",
+        "help_overview",
+    } and req_date is None and slot is None and not has_rto and not has_prepaid and not has_addr_marker:
+        return RuleMatch(
+            intent="clarify",
+            payload={"clarify_type": sem.targeted_clarify_type},
+        )
 
     # Negation & ambiguity safety: check BEFORE reattempt or generic RTO triggers.
     # For example, "kal mat bhejna", "do not send tomorrow", or Tamil "நாளை அனுப்ப வேண்டாம்"
@@ -1241,14 +1300,14 @@ def run_rules_engine(
     if (has_negated_delivery and not has_explicit_rto) or (
         has_ambiguity and (req_date is not None or slot is not None or has_rto or has_prepaid)
     ):
+        if sem.targeted_clarify_type in {"out_of_home_schedule", "schedule_deferral"}:
+            return RuleMatch(intent="clarify", payload={"clarify_type": sem.targeted_clarify_type})
         return RuleMatch(intent="clarify")
 
     # Tamil negation with a date/slot and "வேண்டாம்" without explicit cancel verbs or contrastive day -> clarify.
-    # Note: if "வேண்டாம்" negates cancellation/prepaid/address/agent before a comma (e.g. "ரத்து வேண்டாம், நாளை மாலை"),
-    # do not block the positive delivery clause after it.
     if (
         (req_date is not None or slot is not None)
-        and "வேண்டாம்" in text
+        and "வேண்டாம்" in raw_text
         and not has_explicit_rto
         and not has_contrastive_day
         and not has_negated_cancel
@@ -1275,7 +1334,7 @@ def run_rules_engine(
         return RuleMatch(intent="clarify")
 
     if has_rto and (req_date is not None or slot is not None) and (
-        "?" in text or "या" in text or bool(re.search(r"\b(?:or|ya)\b", lower))
+        "?" in raw_text or "या" in raw_text or bool(re.search(r"\b(?:or|ya)\b", lower))
     ) and not re.search(r"\b(?:instead|rather|actually)\b", lower):
         return RuleMatch(intent="clarify")
 
@@ -1288,9 +1347,9 @@ def run_rules_engine(
     if has_addr_marker or (
         state in {"awaiting_reply", "awaiting_pincode"}
         and pending_action == "address_update"
-        and (bool(_PINCODE_TOKEN_RE.search(text)) or ("," in text and bool(re.search(r"\d", text))))
+        and (bool(_PINCODE_TOKEN_RE.search(raw_text)) or ("," in raw_text and bool(re.search(r"\d", raw_text))))
     ):
-        addr = _extract_structured_address(text, default_city)
+        addr = _extract_structured_address(raw_text, default_city)
         if not addr["line1"] and not addr["landmark"]:
             return RuleMatch(intent="request_new_address")
         return RuleMatch(intent="address_update", payload=addr)

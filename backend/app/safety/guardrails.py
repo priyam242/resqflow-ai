@@ -159,7 +159,8 @@ def _information_only(text: str) -> bool:
         return False  # Preserve other instructions, e.g. "Don't opt me out, deliver tomorrow".
     topic = _OPT_TOPIC.search(text)
     hi_comm_q = bool(_HI_STOP_QUERY.search(text) and (_OPT_OUT_COMM_RE.search(text) or _HI_STOP_PHRASE.search(text)))
-    if not topic and not hi_comm_q and not (re.search(r"\bstop\b", text, re.I) and _OPT_OUT_COMM_RE.search(text)):
+    sms_comm_q = bool(re.search(r"\bstop(?:ping)?\s+(?:sms|messages?|notifications?|alerts?|updates?)\b", text, re.I) and _INQUIRY.search(text))
+    if not topic and not hi_comm_q and not sms_comm_q and not (re.search(r"\bstop\b", text, re.I) and _OPT_OUT_COMM_RE.search(text)):
         return False
     if re.match(r"^(?:do\s+not|don't|never)\s+", text, re.I):
         return False

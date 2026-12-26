@@ -256,8 +256,12 @@ _ALLOWLISTED_CUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("out_of_home", re.compile(r"(?i)(?:\b(?:not\s+at\s+home|out\s+of\s+station|ghar\s+pe\s+nahi|ghar\s+par\s+nahi)\b|घर पर नहीं|வீட்டில் இல்லை)")),
     ("family_member_ref", re.compile(r"(?i)(?:\b(?:brother|sister|father|mother|wife|husband|bhai|behen|papa|mummy|family)\b|भाई|बहन|पिता|माता|परिवार|சகோதரர்|குடும்பம்)")),
     ("call_me_later", re.compile(r"(?i)(?:\b(?:call\s+(?:me\s+)?later|ring\s+later|call\s+back|callback|phone\s+karna)\b|कॉल करना|பின்னர் அழை)")),
-    ("cash_not_ready", re.compile(r"(?i)(?:\b(?:no\s+cash|cash\s+nahi|paise\s+nahi|change\s+nahi|salary)\b|कैश नहीं|पैसे नहीं|பணம் இல்லை)")),
+    ("payment_issue_cue", re.compile(r"(?i)(?:\b(?:no\s+cash|cash\s+nahi|paise\s+nahi|change\s+nahi|salary|payment\s+abhi\s+nahi)\b|कैश नहीं|पैसे नहीं|பணம் இல்லை)")),
     ("will_be_available", re.compile(r"(?i)(?:\b(?:available|free|rahunga|rahungi|mil\s+jayega|works\s+fine|fine|ok)\b|उपलब्ध|கிடைப்பேன்)")),
+    ("defer_or_delay_cue", re.compile(r"(?i)(?:\b(?:late|delay|postpone|aage|thodi\s+late|push\s+back)\b|देर|தாமத)")),
+    ("confusion_or_help_cue", re.compile(r"(?i)(?:\b(?:samajh\s+nahi|confused|explain|understand)\b|समझ\s*नहीं|புரியவில்லை)")),
+    ("keep_previous_cue", re.compile(r"(?i)(?:\b(?:previous\s+request|pehle\s+(?:bola|wala)|rehne\s+do|keep\s+old)\b|पहले\s*वाला)")),
+    ("order_ref_cue", re.compile(r"(?i)(?:\b(?:order|parcel|shipment|package)\b|ऑर्डर|पार्सल|ஆர்டர்|பார்சல்)")),
 )
 
 _NEGATION_CUE_RE = re.compile(
@@ -322,13 +326,29 @@ def build_allowlisted_llm_representation(
         return None, block_reason or "privacy_blocked"
 
     cleaned = (customer_text or "").strip()
+    from ..intelligence.normalization import normalize_customer_text
+
+    norm_view = normalize_customer_text(cleaned).normalized_text
+    probe_texts = (cleaned, norm_view) if norm_view and norm_view != cleaned else (cleaned,)
+
     matched_tags: list[str] = []
     for tag, rx in _ALLOWLISTED_CUE_PATTERNS:
-        if rx.search(cleaned):
+        if any(rx.search(pt) for pt in probe_texts):
             matched_tags.append(tag)
 
+    # Require at least one semantic action/object cue alongside negation/meta tags.
     if not any(tag in _MEANINGFUL_CUE_TAGS for tag in matched_tags):
         return None, "no_allowlisted_cues"
+
+    # Encode safe speech act & referenced object cleanly inside closed cue_tags (preserving exact 6 top-level JSON keys).
+    lower_probe = (norm_view or cleaned).lower()
+    if "?" in cleaned or re.search(r"\b(?:what|how|why|when|where|can\s+i|could\s+i|will\s+it|kya|kaise|kab)\b|क्या|कैसे|எப்படி", lower_probe):
+        matched_tags.append("speech_act_question")
+    elif re.search(r"\b(?:if|only\s+if|agar|unless|until)\b", lower_probe):
+        matched_tags.append("speech_act_conditional")
+
+    if re.search(r"\b(?:order|parcel|shipment|package)\b|ऑर्डर|पार्सल|ஆர்டர்", lower_probe):
+        matched_tags.append("object_order")
 
     # Boolean-only indicators: NEVER forward phone digits or email strings.
     if _PHONE_RE.search(cleaned) or _GENERIC_10_DIGIT_RE.search(cleaned):
@@ -348,8 +368,8 @@ def build_allowlisted_llm_representation(
             ndr_reason_code=safe_reason,
             conversation_state=safe_state,
             cue_tags=tuple(sorted(set(matched_tags))),
-            has_negation=bool(_NEGATION_CUE_RE.search(cleaned)),
-            has_uncertainty=bool(_UNCERTAINTY_CUE_RE.search(cleaned)),
+            has_negation=bool(_NEGATION_CUE_RE.search(lower_probe)),
+            has_uncertainty=bool(_UNCERTAINTY_CUE_RE.search(lower_probe)),
         ),
         None,
     )

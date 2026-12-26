@@ -131,6 +131,10 @@ def build_rule_or_kb_interpretation(
                 missing.append("date")
         elif match.intent == "address_update" and not match.payload.get("pincode"):
             missing.append("pincode")
+        clarify_type = match.payload.get("clarify_type")
+        reasons: list[str] = [match.validation_error] if match.validation_error else []
+        if clarify_type:
+            reasons.append(f"targeted_clarify:{clarify_type}")
         return InterpretationResult(
             intent=match.intent,
             entities=dict(match.payload),
@@ -138,7 +142,7 @@ def build_rule_or_kb_interpretation(
             confidence=conf,
             requires_clarification=req_clarify,
             source="rule",
-            reason_codes=[match.validation_error] if match.validation_error else [],
+            reason_codes=reasons,
             validation_error=match.validation_error,
             suggested_date=match.suggested_date,
         )
