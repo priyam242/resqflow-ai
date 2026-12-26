@@ -598,7 +598,7 @@ class ConversationOrchestrator:
         selection: CustomerSelection | None = None,
     ) -> list[str]:
         """Execute customer turn through the single shared pure V2 core engine."""
-        from ..conversation.engine.context_manager import hydrate_context
+        from ..conversation.engine.context_manager import hydrate_context, resolve_release_transition
         from ..conversation.engine.interpretation import build_rule_or_kb_interpretation
         from ..conversation.engine.processor import process_turn
 
@@ -610,6 +610,28 @@ class ConversationOrchestrator:
             today_ist=self._today_ist_fn(),
             strict_clock=not self._custom_today_only,
         )
+        # Only the reminder worker's timeout can reopen on a fresh inbound
+        # turn. Explicit takeovers, uncertain writes and opt-outs stay locked.
+        memory = conversation.context_json or {}
+        if (conversation.state == "escalated_no_reply" and conversation.resolved_outcome == "no_reply"
+                and not shipment.opted_out and not memory.get("opted_out")
+                and not (event_id and event_id in memory.get("inbound_event_ids", []))
+                and not (selection and selection.choice == "stop")):
+            if selection:
+                # Validate before changing any ORM object, including stale consent.
+                selection.interpret(revision=conversation.state_version or 0, state="awaiting_reply",
+                                    pending=None, owner="ai", resolved=None,
+                                    today=clock.today_ist, language=conversation.language)
+            (conversation.state, conversation.pending_action, conversation.pending_payload_json,
+             conversation.context_json) = resolve_release_transition(
+                opted_out=False, resolved_outcome="no_reply", current_state=conversation.state,
+                pending_action=conversation.pending_action, pending_payload=conversation.pending_payload_json,
+                context_json=conversation.context_json, now_utc=now_dt)
+            conversation.assigned_mode = "ai"
+            conversation.resolved_outcome = None
+            conversation.resolved_at = None
+            self._add_timeline(shipment, event_type="late_reply_received", actor="customer",
+                               summary="Late reply received. Previous delivery proposal discarded.")
         stage, ctx = hydrate_context(
             conversation_id=conversation.id,
             tenant_scope=conversation.tms_api_key_hash,

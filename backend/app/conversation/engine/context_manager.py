@@ -176,6 +176,20 @@ def resolve_release_transition(
             ctx_copy["opted_out"] = True
         return "resolved", None, None, ctx_copy
 
+    # A timeout is recoverable. The old proposal and all draft values must
+    # expire together. Retain revision counters and replay history.
+    if resolved_outcome == "no_reply" and current_state in {"escalated_no_reply", "human_active"}:
+        if ctx_copy is not None:
+            if ctx_copy.get("opted_out"):
+                return "resolved", None, None, ctx_copy
+            ctx_copy = {k: v for k, v in ctx_copy.items() if k in {
+                "conversation_id", "tenant_scope", "shipment_identity", "preferred_language",
+                "last_meaningful_language", "state_version", "proposal_version", "inbound_event_ids",
+                "last_action_fingerprint", "last_successful_action", "ownership",
+            }}
+            ctx_copy["last_updated_iso"] = now_utc.isoformat()
+        return "awaiting_reply", None, None, ctx_copy
+
     if current_state != "human_active":
         return current_state, pending_action, pending_payload, ctx_copy
 

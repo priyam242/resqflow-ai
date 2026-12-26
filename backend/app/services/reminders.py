@@ -38,8 +38,8 @@ def process_no_reply_reminders(
     open_convs = db.scalars(
         select(Conversation).where(
             Conversation.assigned_mode == "ai",
-            Conversation.state.in_(["awaiting_reply", "awaiting_confirmation", "awaiting_pincode", "awaiting_slot"]),
-        )
+            Conversation.state.in_(["awaiting_reply", "awaiting_confirmation", "awaiting_pincode", "awaiting_slot", "awaiting_date"]),
+        ).with_for_update(skip_locked=True)
     ).all()
 
     reminded = 0
@@ -56,6 +56,9 @@ def process_no_reply_reminders(
             .order_by(Message.id.desc())
         )
         last_activity = _ensure_utc(last_msg.created_at) if last_msg else _ensure_utc(conv.started_at)
+        # A release after a timeout gives the customer a full response window.
+        if last_msg and conv.reminder_sent and conv.updated_at:
+            last_activity = max(last_activity, _ensure_utc(conv.updated_at))
         if last_activity > cutoff:
             continue
 
@@ -84,6 +87,7 @@ def process_no_reply_reminders(
             )
             reminded += 1
         else:
+            conv.state_version = (conv.state_version or 1) + 1
             conv.assigned_mode = "human"
             conv.state = "escalated_no_reply"
             conv.resolved_outcome = "no_reply"

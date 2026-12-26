@@ -675,6 +675,8 @@ class DemoSessionStore:
                 "rto_count": rtos,
                 "opted_out_count": opts,
                 "human_escalated_count": escalations,
+                "no_reply_waiting_count": sum(d["conversation"]["state"] == "escalated_no_reply" for d in sess["details"].values()),
+                "operator_replied_count": sum(any(m["sender"] == "ops" for m in d["messages"]) for d in sess["details"].values()),
                 "human_intervention_rate_pct": round((escalations / total) * 100, 2) if total else None,
                 "contact_rate_pct": 100 if total else None,
                 "median_time_to_resolve_minutes": 21.5 if resolved_count else None,
@@ -1033,6 +1035,8 @@ class DemoSessionStore:
                 now_utc=now_utc,
             )
             conv["assigned_mode"] = "ai"
+            if next_state == "awaiting_reply" and conv.get("resolved_outcome") == "no_reply":
+                conv["resolved_outcome"] = None
             conv["state"] = next_state
             conv["pending_action"] = next_pa
             conv["pending_payload_json"] = next_pp

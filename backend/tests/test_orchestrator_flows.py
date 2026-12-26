@@ -326,3 +326,68 @@ def test_guided_demo_decline_replay_address_and_stop():
     assert detail(turn("address", 3))["conversation"]["assigned_mode"] == "human"
     assert turn("return", 4).status_code == 409
     assert detail(turn("stop", 4))["shipment"]["opted_out"]
+
+
+def test_timeout_late_choice_discards_old_consent_and_writes_once():
+    from datetime import datetime, timezone, timedelta
+    import pytest
+    from app.api.ops_routes import get_ops_metrics
+    from app.conversation.domain.selection import CustomerSelection, SelectionError
+    from app.services.reminders import process_no_reply_reminders
+
+    writes = []
+
+    def handler(req):
+        writes.append(req.url.path)
+        return httpx.Response(200, json={"status": "reattempt_scheduled"})
+
+    db, ship, orch = _make_orchestrator(handler)
+    conv, _ = orch.start_outreach(ship)
+
+    def send(choice, **kw):
+        sel = CustomerSelection(choice=choice, revision=kw.pop("revision", conv.state_version), **kw)
+        return asyncio.run(orch.handle_customer_message(conv, ship, "", selection=sel))
+
+    send("return")
+    revision = conv.state_version
+    now = datetime.now(timezone.utc) + timedelta(days=2)
+    assert process_no_reply_reminders(db, now_utc=now)["reminded"] == 1
+    assert process_no_reply_reminders(db, now_utc=now + timedelta(days=1))["escalated"] == 1
+    m = get_ops_metrics(None, db)
+    assert m["no_reply_waiting_count"] == 1 and m["operator_replied_count"] == 0
+    assert conv.state_version > revision
+    with pytest.raises(SelectionError):
+        send("accept", target="rto", revision=revision)
+    with pytest.raises(SelectionError):
+        send("accept", target="rto")
+    assert conv.state == "escalated_no_reply" and not writes
+    send("schedule", day="2026-12-22", slot="evening")
+    assert conv.pending_action == "reattempt" and conv.assigned_mode == "ai" and not writes
+    assert get_ops_metrics(None, db)["no_reply_waiting_count"] == 0
+    send("accept", target="reattempt")
+    assert writes == ["/v1/shipments/AWB_FLOW_1/reattempt"]
+    db.close()
+
+
+def test_release_after_timeout_preserves_takeover_and_opt_out():
+    from app.api.ops_routes import release_conversation, takeover_conversation
+    from app.conversation.domain.selection import CustomerSelection, SelectionError
+    import pytest
+    db, ship, orch = _make_orchestrator(lambda req: pytest.fail("unexpected transport write"))
+    conv, _ = orch.start_outreach(ship)
+    for manual in (False, True):
+        conv.state, conv.assigned_mode, conv.resolved_outcome = "escalated_no_reply", "human", "no_reply"
+        conv.reminder_sent = True
+        db.commit()
+        if manual:
+            takeover_conversation(conv.id, db)
+            with pytest.raises(SelectionError):
+                asyncio.run(orch.handle_customer_message(conv, ship, "", selection=CustomerSelection(
+                    choice="prepaid", revision=conv.state_version)))
+        release_conversation(conv.id, db)
+        assert conv.state == "awaiting_reply" and conv.resolved_outcome is None and conv.reminder_sent
+    ship.opted_out = True
+    db.commit()
+    release_conversation(conv.id, db)
+    assert ship.opted_out and conv.state == "resolved"
+    db.close()
