@@ -56,7 +56,10 @@ def _mock_demo_pincode_check(pincode: str) -> dict[str, Any]:
 
 def _seed_demo_conversations(now_utc: datetime) -> dict[str, dict[str, Any]]:
     """Build fresh isolated DEMOAWB00001-06 conversation & shipment snapshots."""
-    tomorrow_ist = (now_utc.astimezone(IST_TZ).date() + timedelta(days=1)).isoformat()
+    candidate = now_utc.astimezone(IST_TZ).date() + timedelta(days=1)
+    if candidate.weekday() == 6:
+        candidate += timedelta(days=1)
+    delivery_day = candidate.isoformat()
 
     def make_conv(
         cid: str,
@@ -142,7 +145,7 @@ def _seed_demo_conversations(now_utc: datetime) -> dict[str, dict[str, Any]]:
             assigned_mode="ai",
             reminder_sent=False,
             pending_action="reattempt",
-            pending_payload={"date": tomorrow_ist, "slot": "evening"},
+            pending_payload={"date": delivery_day, "slot": "evening"},
             resolved_outcome=None,
             shipment_status="open",
             cod_amount=1499,
@@ -164,7 +167,7 @@ def _seed_demo_conversations(now_utc: datetime) -> dict[str, dict[str, Any]]:
                 {
                     "id": 102,
                     "sender": "customer",
-                    "text": "कल शाम को डिलीवरी कर देना।",
+                    "text": f"{delivery_day} शाम",
                     "intent_detected": "reattempt",
                     "resolution_source": None,
                     "created_at": _iso_mins_ago(now_utc, 15),
@@ -172,7 +175,7 @@ def _seed_demo_conversations(now_utc: datetime) -> dict[str, dict[str, Any]]:
                 {
                     "id": 103,
                     "sender": "agent",
-                    "text": f"कृपया पुष्टि करें: क्या हम {tomorrow_ist} (evening) के लिए दोबारा डिलीवरी शेड्यूल करें? नीचे पुष्टि करें या वापस जाएँ।",
+                    "text": f"कृपया पुष्टि करें: क्या हम {delivery_day} शाम के लिए दोबारा डिलीवरी शेड्यूल करें? नीचे पुष्टि करें या वापस जाएँ।",
                     "intent_detected": "reattempt",
                     "resolution_source": "rule",
                     "created_at": _iso_mins_ago(now_utc, 6),
@@ -182,7 +185,7 @@ def _seed_demo_conversations(now_utc: datetime) -> dict[str, dict[str, Any]]:
                         "decision_source": "rule",
                         "proposed_action": "reattempt",
                         "confirmation_status": "required_pending",
-                        "validated_date": tomorrow_ist,
+                        "validated_date": delivery_day,
                         "validated_slot": "evening",
                         "brand_policy_restriction": "allowed",
                         "human_takeover_active": False,
