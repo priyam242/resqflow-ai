@@ -1,3 +1,4 @@
+import type { CustomerSelection } from "./types";
 import type {
   BrandPolicy,
   ConversationDetail,
@@ -321,10 +322,10 @@ export const api = {
       method: "POST",
     }),
 
-  simulateCustomerReply: (id: string, text: string) =>
+  simulateCustomerReply: (id: string, selection: CustomerSelection) =>
     requestJson<{ messages: Array<{ text: string }> }>(
       `/api/chat/${encodeURIComponent(id)}/customer-reply`,
-      { method: "POST", body: JSON.stringify({ text }) }
+      { method: "POST", body: JSON.stringify({ selection }) }
     ),
 
   takeover: (id: string) =>
@@ -405,12 +406,12 @@ export const api = {
       { method: "POST" }
     ),
 
-  sendDemoCustomerReply: (sessionId: string, conversationId: string, text: string, eventId?: string) =>
+  sendDemoCustomerReply: (sessionId: string, conversationId: string, selection: CustomerSelection) =>
     requestPublicJson<{ snapshot: DemoSessionSnapshot; replies: string[]; decision_intent?: string }>(
       `/api/demo/sessions/${encodeURIComponent(sessionId)}/messages`,
       {
         method: "POST",
-        body: JSON.stringify({ conversation_id: conversationId, text, event_id: eventId || null }),
+        body: JSON.stringify({ conversation_id: conversationId, selection }),
       }
     ),
 

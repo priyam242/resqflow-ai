@@ -2,12 +2,18 @@
 
 AI-powered failed-delivery Cash-on-Delivery (COD) recovery platform for the **India AI Open Round 2 (Forward Deployed Engineer)** challenge.
 
-> **Live Deployment & Current Status:** Deployed at **[https://resqflow-ai-hk99.onrender.com](https://resqflow-ai-hk99.onrender.com)** (`APP_ENV=production`, `EVAL_ENABLED=true`, Neon PostgreSQL `postgresql+psycopg`, `gemini-3.5-flash-lite`). Integrated with the official TMS sandbox (`https://d2fx6o52qv8n2b.cloudfront.net`). Automated test suites (`pytest`) run against isolated SQLite and mocked HTTP transports so CI/local runs never touch live external services or production records.
+> **Previous deployment details** (Phase 9 needs independent live verification). Deployed at **[https://resqflow-ai-hk99.onrender.com](https://resqflow-ai-hk99.onrender.com)** (`APP_ENV=production`, `EVAL_ENABLED=true`, Neon PostgreSQL `postgresql+psycopg`, `gemini-3.5-flash-lite`). Integrated with the official TMS sandbox (`https://d2fx6o52qv8n2b.cloudfront.net`). Automated test suites (`pytest`) run against isolated SQLite and mocked HTTP transports so CI/local runs never touch live external services or production records.
 
 ## Project Overview & Business Problem
 Approximately **18%** of Cash-on-Delivery (COD) shipments fail on the first attempt across 2,000 D2C brands, driving a **31%** pilot Return-to-Origin (RTO) baseline and **INR 150–200** loss per returned shipment. A 40-person operations desk calling manually reaches only ~35% of customers. **ResQFlow AI** automates multilingual WhatsApp-style outreach (English, Devanagari Hindi, Hinglish, and Tamil) via a deterministic safety-first **3-Gate Adaptive Intelligence** architecture, executes consent-gated idempotent TMS updates with lost-response reconciliation, and provides a responsive light/dark Global-Admin Operations Console (`React + Vite + Tailwind`) with Human Takeover and simulated Voice IVR preview.
 
-## Architecture Overview
+## Phase 9 · Dropdown-only customer controls
+
+Build the frontend and backend together with CONVERSATION_ENGINE_VERSION=v2. Open Explore Demo, then Live Operations and select DEMOAWB00006. Choose an action and continue. Review the proposal before confirming. Go back discards it. Address help requests a human. Select Stop notifications and press the matching button to opt out.
+
+The existing Ops console can still send operator messages. The two official evaluation endpoints keep their text contract. See [guided architecture](ARCHITECTURE.md) for the state and consent rules. AI assistance covered implementation, test design, local verification and documentation for this revision.
+
+## Text interpretation overview
 ```text
 Customer Turn -> Safety / STOP / Abuse Guard -> Context State Machine
   -> Gate 1: Deterministic Python Rules (IST dates, 6-digit pincode, negation/ambiguity guards)

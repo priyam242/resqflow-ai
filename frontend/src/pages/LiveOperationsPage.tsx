@@ -1,3 +1,4 @@
+import type { CustomerSelection } from "../types";
 import React, { useState } from "react";
 import { X } from "lucide-react";
 import type {
@@ -20,7 +21,6 @@ interface LiveOperationsPageProps {
   reasonFilter: string;
   langFilter: string;
   modeFilter: string;
-  customerInput: string;
   opsInput: string;
   opsAction: string;
   opsReattemptDate: string;
@@ -39,8 +39,7 @@ interface LiveOperationsPageProps {
   onSelectConversation: (id: string) => void;
   onClearSelection: () => void;
   onBootstrapSandbox: () => void;
-  onCustomerInputChange: (v: string) => void;
-  onSendSimulatedCustomerReply: (presetText?: string) => void;
+  onSendSimulatedCustomerReply: (selection: CustomerSelection) => void;
   onOpsInputChange: (v: string) => void;
   onOpsActionChange: (v: string) => void;
   onOpsReattemptDateChange: (v: string) => void;
@@ -65,7 +64,6 @@ export const LiveOperationsPage: React.FC<LiveOperationsPageProps> = ({
   reasonFilter,
   langFilter,
   modeFilter,
-  customerInput,
   opsInput,
   opsAction,
   opsReattemptDate,
@@ -84,7 +82,6 @@ export const LiveOperationsPage: React.FC<LiveOperationsPageProps> = ({
   onSelectConversation,
   onClearSelection,
   onBootstrapSandbox,
-  onCustomerInputChange,
   onSendSimulatedCustomerReply,
   onOpsInputChange,
   onOpsActionChange,
@@ -111,13 +108,8 @@ export const LiveOperationsPage: React.FC<LiveOperationsPageProps> = ({
     <div className="flex min-h-0 flex-1 flex-col gap-2 sm:gap-2.5">
       <div className="shrink-0">
         <SandboxDrawer
-          hasSelectedConversation={Boolean(selectedId)}
           busy={busy}
           onBootstrapSandbox={onBootstrapSandbox}
-          onSendSimulatedCustomerReply={(t) => {
-            setMobilePane("chat");
-            onSendSimulatedCustomerReply(t);
-          }}
         />
       </div>
 
@@ -180,7 +172,6 @@ export const LiveOperationsPage: React.FC<LiveOperationsPageProps> = ({
           <ChatThread
             detail={detail}
             busy={busy}
-            customerInput={customerInput}
             opsInput={opsInput}
             opsAction={opsAction}
             opsReattemptDate={opsReattemptDate}
@@ -191,8 +182,7 @@ export const LiveOperationsPage: React.FC<LiveOperationsPageProps> = ({
             opsAddrPincode={opsAddrPincode}
             opsConfirmPending={opsConfirmPending}
             voicePreview={voicePreview}
-            onCustomerInputChange={onCustomerInputChange}
-            onSendSimulatedCustomerReply={() => onSendSimulatedCustomerReply()}
+            onSendSimulatedCustomerReply={onSendSimulatedCustomerReply}
             onOpsInputChange={onOpsInputChange}
             onOpsActionChange={onOpsActionChange}
             onOpsReattemptDateChange={onOpsReattemptDateChange}

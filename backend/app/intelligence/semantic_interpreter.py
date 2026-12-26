@@ -306,3 +306,31 @@ def analyze_customer_semantics(
         targeted_clarify_type=None,
         reason_codes=(),
     )
+
+
+# Evaluate both matching views. Correcting spelling cannot grant consent.
+_RTO_CONFLICT = re.compile(
+    r"\b(?:cancel|return|rto)\b.{0,55}\b(?:mat|(?:nahi|nahin|nhi)(?!\s+chahiye)|not|no thanks|"
+    r"notifications?|reminders?|alerts?|messages?|updates?|texts?|sms|emails?|"
+    r"if|unless|only when|later|just curious|just checking)\b"
+    r"|\b(?:if|unless|how (?:can|do|to)|what (?:if|happens)|tell me how to|"
+    r"mat|nahi|nahin|nhi|dont|don't|do not|never)\b(?:(?!\bordered\b).){0,55}\b(?:cancel|return|rto)\b"
+    r"|\b(?:can|could|may) (?:i|we)\b.{0,45}\b(?:cancel|return)\b"
+    r"|\bkeep (?:my |the |this )?(?:order|delivery|parcel|shipment)\b"
+    r"|(?:रद्द|कैंसिल|कैंसल).{0,25}(?:मत|नहीं)|(?:मत|नहीं)\s*(?:रद्द|कैंसिल|कैंसल)",
+    re.I,
+)
+_RTO_PAUSE = re.compile(
+    r"\b(?:wait|hold off|changed my mind|let me (?:check|think)|if|unless|"
+    r"ruk\w*|ruko|abhi nahi|not now|later|keep (?:the |my )?order)\b|[?？]|"
+    r"रुक|इंतज़ार|अभी नहीं|வேண்டாம்", re.I
+)
+
+
+def rto_conflict(text: str, *, pending: bool) -> bool:
+    from .normalization import normalize_customer_text
+    for value in (text, normalize_customer_text(text).normalized_text):
+        value = " ".join(value.lower().replace("’", "'").split())
+        if _RTO_CONFLICT.search(value) or (pending and _RTO_PAUSE.search(value)):
+            return True
+    return False

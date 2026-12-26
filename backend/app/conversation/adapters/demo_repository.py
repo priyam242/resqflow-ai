@@ -21,6 +21,7 @@ from ..domain.proposals import canonical_payload_fingerprint
 from ..domain.state import ConversationContextModel, ConversationStage
 from ..engine.context_manager import hydrate_context, resolve_release_transition
 from ..engine.interpretation import build_rule_or_kb_interpretation
+from ..domain.selection import CustomerSelection
 from ..engine.processor import process_turn
 from ...intelligence import templates
 from ...schemas.tms import validate_indian_pincode
@@ -171,7 +172,7 @@ def _seed_demo_conversations(now_utc: datetime) -> dict[str, dict[str, Any]]:
                 {
                     "id": 103,
                     "sender": "agent",
-                    "text": f"कृपया पुष्टि करें: क्या हम {tomorrow_ist} (evening) के लिए दोबारा डिलीवरी शेड्यूल करें? 'हाँ' लिखकर कन्फर्म करें।",
+                    "text": f"कृपया पुष्टि करें: क्या हम {tomorrow_ist} (evening) के लिए दोबारा डिलीवरी शेड्यूल करें? नीचे पुष्टि करें या वापस जाएँ।",
                     "intent_detected": "reattempt",
                     "resolution_source": "rule",
                     "created_at": _iso_mins_ago(now_utc, 6),
@@ -449,7 +450,7 @@ def _seed_demo_conversations(now_utc: datetime) -> dict[str, dict[str, Any]]:
                 {
                     "id": 501,
                     "sender": "agent",
-                    "text": "Namaste! ShopFast order DEMOAWB00005 deliver nahi ho paaya. Pasandida din aur slot batayein.",
+                    "text": "Namaste! ShopFast order DEMOAWB00005 deliver nahi ho paaya. Neeche delivery option chunein.",
                     "intent_detected": "outreach",
                     "resolution_source": "template",
                     "created_at": _iso_mins_ago(now_utc, 4),
@@ -491,7 +492,7 @@ def _seed_demo_conversations(now_utc: datetime) -> dict[str, dict[str, Any]]:
                 {
                     "id": 601,
                     "sender": "agent",
-                    "text": "Hi, PureGlow COD order DEMOAWB00006 delivery missed. Reply with a day/slot, address, or prepaid request.",
+                    "text": "Hi, PureGlow COD order DEMOAWB00006 delivery missed. Choose a delivery option below.",
                     "intent_detected": "outreach",
                     "resolution_source": "template",
                     "created_at": _iso_mins_ago(now_utc, 2),
@@ -553,7 +554,10 @@ class DemoSessionStore:
             if sess is None:
                 return None
             sess["last_access_ts"] = now_utc.timestamp()
-            sess["details"] = _seed_demo_conversations(now_utc)
+            fresh = _seed_demo_conversations(now_utc)
+            for key, item in fresh.items():
+                item["conversation"]["state_version"] = sess["details"][key]["conversation"]["state_version"] + 1
+            sess["details"] = fresh
             sess["logical_ledger"] = {}
             self._sessions.move_to_end(session_id)
             return self.get_session_snapshot_locked(session_id)
@@ -714,6 +718,7 @@ class DemoSessionStore:
         text: str,
         *,
         event_id: str | None = None,
+        selection: CustomerSelection | None = None,
         now_ist_override: datetime | None = None,
     ) -> dict[str, Any] | None:
         """Process one customer message strictly through the shared Python core process_turn."""
@@ -756,6 +761,12 @@ class DemoSessionStore:
             if ctx.opted_out:
                 return {"snapshot": self.get_session_snapshot_locked(session_id), "replies": [], "decision_intent": "opted_out_suppressed"}
 
+            selected = None
+            if selection:
+                text, selected = selection.interpret(
+                    revision=conv["state_version"], state=conv["state"], pending=conv["pending_action"],
+                    owner=conv["assigned_mode"], resolved=conv["resolved_outcome"],
+                    today=clock.today_ist, language=conv["language"])
             event = CustomerEvent(
                 event_id=event_id,
                 text=text,
@@ -778,8 +789,8 @@ class DemoSessionStore:
                     "created_at": now_utc.isoformat(),
                 })
 
-            interp = None
-            if ctx.ownership != "human":
+            interp = selected
+            if selection is None and ctx.ownership != "human":
                 interp = build_rule_or_kb_interpretation(
                     text,
                     stage=stage,

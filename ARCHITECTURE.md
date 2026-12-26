@@ -2,6 +2,32 @@
 
 > **Pilot Pack v1.1 & Live Status Note:** Each sandbox `tms_api_key` receives its own copy of 2,000 NDR events with a tenant-specific AWB/NDR ID prefix and fresh attempt timestamps. `ResQFlow AI` never hardcodes sample AWBs/NDR prefixes, always scopes DB records and idempotency keys by `tms_api_key_hash`, uses targeted `GET /v1/ndr?awb={awb}` in `/api/eval/conversations`, and paginates `GET /v1/ndr` up to `next_page is None`. Live Render production (`https://resqflow-ai-hk99.onrender.com`) runs Neon PostgreSQL (`postgresql+psycopg`). Scheduled reattempts/actions represent customer-confirmed intents, **not** confirmed physical deliveries (`confirmed_deliveries_count` and `cost_per_confirmed_rescued_shipment_inr` remain `null` until downstream delivery confirmation exists). See `README.md` for security, scheduling, and concurrency boundaries.
 
+## Phase 9 · Guided customer actions
+
+The existing Live Operations customer simulator and Explore Demo use dropdowns and explicit buttons. There is no separate consumer site. Operator replies remain independent. The diagram in section 1 describes text interpretation for the evaluation and compatibility routes.
+
+```mermaid
+flowchart TD
+  UI[Customer dropdown] --> Validate[Check fields, revision and ownership]
+  Validate -->|Conflict| Refresh[Refresh before resubmitting]
+  Validate -->|Valid| Engine[Shared V2 conversation engine]
+  Eval[Evaluation text] --> NLU[Multilingual interpretation]
+  NLU --> Engine
+  Engine -->|STOP| Opt[Suppress outreach]
+  Engine -->|Address help or agent| Human[Human takeover]
+  Engine -->|New proposal| Review[Review details]
+  Review -->|Accept or decline| Validate
+  Engine -->|Confirmed and permitted| Write[Idempotent transport adapter]
+  Write --> Status[Receipt or reconciliation]
+  Status --> Ops[Timeline and ops console]
+```
+
+The demo and authenticated customer-reply endpoints accept a selection object. The UI sends the current state_version as revision. An example first turn is `{"selection":{"revision":4,"choice":"return"}}`. After reviewing the returned proposal, a separate click sends `{"selection":{"revision":5,"choice":"accept","target":"rto"}}` if the returned version is 5. Demo requests also include conversation_id. Never predict the next version. Decline clears the proposal. Re-read after a conflict. A timeout requires checking the current outcome before retrying.
+
+A schedule requires an ISO day in the next three calendar days in India, excluding Sunday, and morning, afternoon or evening. Prepaid, RTO and schedule go through the same policy and consent checks as the text flow. STOP stays available during takeover. The server maps selections into existing intents without keyword matching or a model call. No migration is needed. A PostgreSQL row lock or demo session lock protects validation. Demo writes are synthetic. The external adapter still handles uncertain outcomes.
+
+The dropdown cannot collect a new street address. Address help requests an operator who must obtain verified details through an available support channel. Never infer an address or mark the correction successful from that click. The evaluation path still accepts text for address and pincode tests.
+
 ## 1. Adaptive Intelligence Pipeline (Implemented)
 
 ```mermaid

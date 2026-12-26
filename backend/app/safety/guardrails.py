@@ -175,6 +175,11 @@ def is_opt_out_message(cleaned: str) -> bool:
     lower = norm_text.lower()
     if _information_only(norm_text) or _STOP_NEGATED_RE.search(norm_text):
         return False
+    if re.fullmatch(
+        r"(?:i|we) no longer (?:wish|want) to (?:receive|get) (?:your |these |any )?"
+        r"(?:messages|sms|texts|notifications|updates|alerts)[.!]*", lower
+    ):
+        return True
     if _EXACT_STOP_RE.match(norm_text):
         return True
 

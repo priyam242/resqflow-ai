@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
+from ..conversation.domain.selection import CustomerSelection, SelectionError
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -33,14 +34,18 @@ def set_chat_tms_transport(transport: httpx.AsyncBaseTransport | None) -> None:
     _CHAT_TMS_TRANSPORT = transport
 
 
-class CustomerReplyRequest(BaseModel):
+class GuidedReply(BaseModel, extra="forbid"):
+    selection: CustomerSelection
+
+
+class CustomerReplyRequest(BaseModel, extra="forbid"):
     text: str = Field(min_length=1)
 
 
 @router.post("/{conversation_id}/customer-reply")
 async def simulate_customer_reply(
     conversation_id: str,
-    body: CustomerReplyRequest,
+    body: GuidedReply | CustomerReplyRequest,
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Process a live simulated customer reply through the 3-Gate Adaptive pipeline."""
@@ -74,7 +79,13 @@ async def simulate_customer_reply(
         transport=_CHAT_TMS_TRANSPORT,
     )
     orch = ConversationOrchestrator(db, tms_client)
-    replies = await orch.handle_customer_message(conv, ship, body.text)
+    try:
+        replies = await orch.handle_customer_message(
+            conv, ship, body.text if isinstance(body, CustomerReplyRequest) else "",
+            selection=body.selection if isinstance(body, GuidedReply) else None,
+        )
+    except SelectionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return {
         "conversation_id": conv.id,

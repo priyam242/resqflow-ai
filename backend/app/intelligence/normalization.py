@@ -130,6 +130,7 @@ _EXPLICIT_ABBREV_MAP: dict[str, str] = {
     "krdo": "kardo",
     "krdona": "kardo",
     "krna": "karna",
+    "kro": "karo",
     "krne": "karne",
     "krni": "karni",
     "krdijye": "kar dijiye",
@@ -538,6 +539,13 @@ def normalize_customer_text(raw_text: str) -> NormalizedTextResult:
         ):
             replacements[idx] = "nahi"
             corrections.append((tok, "nahi"))
+            continue
+        if lower == "mt" and (
+            next_tok in {"kar", "karo", "karna", "karne", "karni", "kro", "krna", "krne", "krni", "krdo", "bhej", "bhejo", "bhejna", "ana", "aana", "roko", "cancel", "cancle", "cancl"}
+            or prev_tok in {"cancel", "cancle", "cancl", "order", "ordr", "return", "rto", "delivery", "dlvry"}
+        ):
+            replacements[idx] = "mat"
+            corrections.append((tok, "mat"))
             continue
         if lower == "h" and prev_tok in {"nahi", "nhi", "krna", "karna", "chahiye", "abhi", "kya", "hai"}:
             replacements[idx] = "hai"

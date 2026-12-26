@@ -1109,6 +1109,7 @@ def run_rules_engine(
         and (not (sem.referenced_object == "schedule" and "attempt" in lower))
         and (
             any(phrase in lower or phrase in raw_text for phrase in _RTO_PHRASES)
+            or bool(re.search(r"(?:ऑर्डर|आर्डर|पार्सल)(?: को)? रद्द कर (?:दीजिए|दीजिये|दो|दें)", raw_text))
             or bool(_POSITIVE_OBJECT_RTO_RE.search(match_text))
             or bool(_OBJECT_SHIPMENT_REFUSAL_RE.search(match_text))
         )

@@ -36,6 +36,7 @@ from .context_manager import (
 from .state_machine import authorize_transition
 from ...intelligence import templates
 from ...intelligence.confirmation import classify_confirmation_reply
+from ...intelligence.semantic_interpreter import rto_conflict
 from ...safety.guardrails import check_guardrails
 from ...schemas.tms import validate_indian_pincode
 
@@ -82,7 +83,8 @@ def process_turn(
     """Execute one deterministic conversation turn strictly honoring safety priority and versioning."""
     ctx = context.model_copy(deep=True)
     ctx.last_updated_iso = clock.now_ist.isoformat()
-    lang: LanguageCode = resolve_turn_language(event.text, ctx)
+    guided = bool(interpretation and "structured_customer_selection" in interpretation.reason_codes)
+    lang: LanguageCode = ctx.preferred_language if guided else resolve_turn_language(event.text, ctx)
     ctx.last_meaningful_language = lang
     if lang != "en" or ctx.preferred_language == "en":
         ctx.preferred_language = lang
@@ -302,6 +304,33 @@ def process_turn(
     interp = interpretation or InterpretationResult(intent="clarify", source="fallback", requires_clarification=True)
     res_source = interp.source
 
+    defer_for_restatement = interp.intent == "clarify_pending" and re.search(
+        r"\b(?:(?:maybe|perhaps|decide|confirm|choose)\s+later|hold\s+on|let\s+me\s+(?:check|think|ask)|wait\b[^,।]{0,20}\b(?:check|think|hold))\b",
+        event.text,
+        re.IGNORECASE,
+    )
+    pending_rto = bool(ctx.current_proposal and ctx.current_proposal.action_type == "rto"
+                       and stage == ConversationStage.AWAITING_CONFIRMATION)
+    if (interp.intent == "rto" or (pending_rto and interp.intent not in {
+        "human_request", "reattempt", "address_update", "prepaid", "reject_pending"
+    })) and rto_conflict(event.text, pending=pending_rto and not defer_for_restatement):
+        apply_proposal_invalidation(ctx, reason="cancelled")
+        ctx.current_intent = None
+        ctx.requested_date = ctx.requested_slot = None
+        ctx.confirmation_status = "rejected"
+        ctx.state_version += 1
+        reply = {
+            "hi": "मैंने ऑर्डर रद्द नहीं किया है। आप डिलीवरी या मैसेज में क्या बदलना चाहते हैं?",
+            "hinglish": "Maine order cancel nahi kiya. Delivery ya messages mein kya badalna hai?",
+            "ta": "ஆர்டரை ரத்து செய்யவில்லை. டெலிவரி அல்லது செய்திகளில் என்ன மாற்ற வேண்டும்?",
+        }.get(lang, "I haven't cancelled your order. What would you like to change about delivery or notifications?")
+        return ConversationDecision(
+            next_stage=authorize_transition(stage, ConversationStage.AWAITING_REPLY),
+            legacy_state="awaiting_reply", updated_context=ctx, detected_intent="clarify",
+            response_text=reply, response_intent="clarify", decision_source="guardrail",
+            reason_codes=["conflicting_return_intent"],
+        )
+
     if interp.intent in {"clarify", "clarify_privacy_safe"}:
         ctx.clarification_count += 1
         next_st = (
@@ -382,11 +411,7 @@ def process_turn(
     # After an explicit deferral or preference question, require restating details/consent across ALL action types.
     prop = ctx.current_proposal
     if stage == ConversationStage.AWAITING_CONFIRMATION and prop is not None:
-        if interp.intent == "clarify_pending" and re.search(
-            r"\b(?:(?:maybe|perhaps|decide|confirm|choose)\s+later|hold\s+on|let\s+me\s+(?:check|think|ask)|wait\b[^,।]{0,20}\b(?:check|think|hold))\b",
-            event.text,
-            re.IGNORECASE,
-        ):
+        if defer_for_restatement:
             ctx.deferred_proposal_version = prop.proposal_version
         if ctx.deferred_proposal_version == prop.proposal_version and interp.intent in {"confirm_pending", "clarify_pending"}:
             ctx.state_version += 1
@@ -471,6 +496,7 @@ def process_turn(
                     allow_address_update=brand_policy.allow_address_update,
                     allow_prepaid=brand_policy.allow_prepaid,
                     allow_rto=brand_policy.allow_rto,
+                    guided=guided,
                 ),
                 response_intent="action_restricted",
                 reason_codes=["brand_policy_restricted"],
@@ -519,7 +545,12 @@ def process_turn(
             updated_context=ctx,
             detected_intent="reject_pending",
             confirmation_status="rejected",
-            response_text=templates.clarify_delivery(lang),
+            response_text=({
+                "en": "No change made. Choose another option below.",
+                "hi": "कोई बदलाव नहीं किया गया। नीचे दूसरा विकल्प चुनें।",
+                "hinglish": "Koi change nahi hua. Neeche doosra option chunein.",
+                "ta": "மாற்றம் செய்யப்படவில்லை. வேறு விருப்பத்தைத் தேர்வு செய்யவும்.",
+            }[lang] if guided else templates.clarify_delivery(lang)),
             response_intent="reject_pending",
             reason_codes=["customer_rejected_pending_proposal"],
             decision_source=res_source,
@@ -615,6 +646,7 @@ def process_turn(
                 allow_address_update=brand_policy.allow_address_update,
                 allow_prepaid=brand_policy.allow_prepaid,
                 allow_rto=brand_policy.allow_rto,
+                guided=guided,
             ),
             response_intent="action_restricted",
             reason_codes=["brand_policy_restricted"],
@@ -826,6 +858,13 @@ def process_turn(
             if exact_time
             else templates.confirm_reattempt(chosen_date, str(chosen_slot), lang)
         )
+        if guided and not exact_time:
+            reply = {
+                "en": f"Confirm delivery on {chosen_date} ({chosen_slot})?",
+                "hi": f"क्या {chosen_date} ({chosen_slot}) को डिलीवरी की पुष्टि करें?",
+                "hinglish": f"{chosen_date} ({chosen_slot}) ki delivery confirm karein?",
+                "ta": f"{chosen_date} ({chosen_slot}) அன்று விநியோகத்தை உறுதி செய்யவா?",
+            }[lang]
         return ConversationDecision(
             next_stage=next_st,
             legacy_state="awaiting_confirmation",
@@ -1046,7 +1085,12 @@ def process_turn(
             detected_intent="rto",
             proposed_action=prop,
             confirmation_status="required_pending",
-            response_text=templates.confirm_rto(lang),
+            response_text=({
+                "en": "Cancel this order and return it to the seller? Select Confirm or Go back.",
+                "hi": "क्या ऑर्डर रद्द करके विक्रेता को वापस भेजें? पुष्टि करें या वापस जाएँ।",
+                "hinglish": "Order cancel karke seller ko wapas bhejein? Confirm karein ya wapas jaayein.",
+                "ta": "ஆர்டரை ரத்து செய்து விற்பனையாளருக்குத் திருப்பி அனுப்பவா? உறுதி செய்யவும் அல்லது பின்செல்லவும்.",
+            }[lang] if guided else templates.confirm_rto(lang)),
             response_intent="rto",
             reason_codes=[f"proposal_v{ctx.proposal_version}_staged"],
             decision_source=res_source,

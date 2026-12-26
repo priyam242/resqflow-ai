@@ -44,7 +44,11 @@ jobs:
           WOKEN=0
           HC="000"
           LAST_RC=0
-          BACKOFFS="5 5 8 8 10 10 12 12 15 15 15 15 15 15 15 15 15 15"
+          # Include enough intervals to reach the deadline even on instant 502s.
+          BACKOFFS="5 5 8 8 10 10 12 12"
+          for ((i=0; i <= WARMUP_BUDGET_S/15; i++)); do
+            BACKOFFS="$BACKOFFS 15"
+          done
           ATTEMPT=0
           for WAIT_SEC in $BACKOFFS; do
             NOW_EPOCH=$(date +%s)
@@ -81,12 +85,12 @@ jobs:
             fi
             AFTER_EPOCH=$(date +%s)
             SLEEP_MAX=$(( DEADLINE_EPOCH - AFTER_EPOCH ))
-            if [ "$SLEEP_MAX" -le 0 ]; then
+            if [ "$SLEEP_MAX" -le 1 ]; then
               break
             fi
             SLEEP_DUR="$WAIT_SEC"
-            if [ "$SLEEP_MAX" -lt "$SLEEP_DUR" ]; then
-              SLEEP_DUR="$SLEEP_MAX"
+            if [ "$SLEEP_MAX" -le "$SLEEP_DUR" ]; then
+              SLEEP_DUR=$((SLEEP_MAX - 1))
             fi
             sleep "$SLEEP_DUR"
           done

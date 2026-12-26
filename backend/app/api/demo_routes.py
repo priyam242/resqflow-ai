@@ -7,6 +7,7 @@ from threading import Lock
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
+from ..conversation.domain.selection import CustomerSelection, SelectionError
 from pydantic import BaseModel, Field
 
 from ..conversation.adapters.demo_repository import get_demo_store
@@ -32,7 +33,12 @@ def _enforce_demo_rate_limit(request: Request) -> None:
         _RATE_BUCKETS[ip] = bucket
 
 
-class DemoMessageRequest(BaseModel):
+class GuidedReply(BaseModel, extra="forbid"):
+    selection: CustomerSelection
+    conversation_id: str = Field(min_length=1, max_length=64)
+
+
+class DemoMessageRequest(BaseModel, extra="forbid"):
     conversation_id: str = Field(min_length=1, max_length=64)
     text: str = Field(min_length=1, max_length=1200)
     event_id: str | None = Field(default=None, max_length=128)
@@ -74,17 +80,20 @@ def reset_demo_session(session_id: str, request: Request) -> dict[str, Any]:
 @router.post("/sessions/{session_id}/messages")
 def post_demo_message(
     session_id: str,
-    body: DemoMessageRequest,
+    body: GuidedReply | DemoMessageRequest,
     request: Request,
 ) -> dict[str, Any]:
     """Process one synthetic customer reply through the shared V2 Python conversation engine."""
     _enforce_demo_rate_limit(request)
-    res = get_demo_store().handle_customer_message(
-        session_id,
-        body.conversation_id,
-        body.text,
-        event_id=body.event_id,
-    )
+    try:
+        res = get_demo_store().handle_customer_message(
+            session_id, body.conversation_id,
+            body.text if isinstance(body, DemoMessageRequest) else "",
+            event_id=body.event_id if isinstance(body, DemoMessageRequest) else None,
+            selection=body.selection if isinstance(body, GuidedReply) else None,
+        )
+    except SelectionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if res is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Demo session or conversation not found.")
     return res

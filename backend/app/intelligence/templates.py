@@ -506,6 +506,7 @@ def action_restricted_by_policy(
     allow_address_update: bool = True,
     allow_prepaid: bool = True,
     allow_rto: bool = True,
+    guided: bool = False,
 ) -> str:
     """Return localized guidance listing only the brand-permitted recovery options."""
     en_opts: list[str] = []
@@ -535,6 +536,17 @@ def action_restricted_by_policy(
 
     if not en_opts:
         return human_handoff_requested(lang)
+
+    if guided:
+        return _pick(
+            lang,
+            {
+                "en": f"That option is unavailable for this brand's delivery policy. Choose another available option ({', '.join(en_opts)}) or Talk to an agent below.",
+                "hi": f"इस ब्रांड की नीति के अनुसार यह विकल्प उपलब्ध नहीं है। नीचे कोई अन्य विकल्प ({', '.join(hi_opts)}) या एजेंट से बात करें चुनें।",
+                "hinglish": f"Is brand policy ke according yeh option available nahi hai. Neeche doosra option ({', '.join(hg_opts)}) ya Agent se baat karein chunein.",
+                "ta": f"இந்த பிராண்ட் கொள்கையின்படி இந்த விருப்பம் இல்லை. கீழே உள்ள மற்ற விருப்பத்தை ({', '.join(ta_opts)}) அல்லது முகவரிடம் பேசு என்பதைத் தேர்வு செய்யவும்.",
+            },
+        )
 
     return _pick(
         lang,

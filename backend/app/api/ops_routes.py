@@ -520,6 +520,7 @@ def get_ops_conversation_detail(
             "assigned_mode": conv.assigned_mode,
             "reminder_sent": conv.reminder_sent,
             "pending_action": conv.pending_action,
+            "state_version": conv.state_version or 0,
             "resolved_outcome": conv.resolved_outcome,
             "llm_calls_count": conv.llm_calls_count,
             "estimated_cost_inr": conv.estimated_cost_inr,
