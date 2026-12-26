@@ -258,6 +258,7 @@ export interface ConversationDetail {
     assigned_mode: string;
     reminder_sent: boolean;
     pending_action: string | null;
+    retry_slot?: { date: string; slot: "morning" | "afternoon" | "evening" } | null;
     state_version?: number;
     resolved_outcome: string | null;
     llm_calls_count: number;

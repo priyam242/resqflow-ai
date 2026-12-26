@@ -447,3 +447,103 @@ def test_lost_response_reconciles_via_observed_next_attempt_and_retries_only_whe
     assert rec_b.status == "succeeded"
     assert rec_b.attempt_count == 2
     db_b.close()
+
+
+@pytest.mark.parametrize("applied", [True, False])
+def test_retry_after_four_500s_reuses_original_reattempt_across_operator_notes(applied):
+    from app.tms.client import TmsTransientError
+    db = _make_memory_db()
+    day = _next_valid_non_sunday_ist()
+    calls, writes = [], []
+    awb = "SYNTH_RECOVERY"
+    db.add(Shipment(awb=awb, status="open", tms_api_key_hash=hash_api_key("recovery")))
+    db.commit()
+
+    def handler(req):
+        calls.append(req.method)
+        if req.method == "POST":
+            writes.append((req.headers["Idempotency-Key"], req.content))
+            if len(writes) <= 4:
+                return httpx.Response(500)
+            return httpx.Response(200, json={"status": "reattempt_scheduled"})
+        target = {"date": day.isoformat(), "slot": "afternoon"}
+        return httpx.Response(200, json={"awb": awb, "next_attempt":
+            target if applied and calls.count("GET") > 4 else None})
+
+    client = TmsClient(api_key="recovery", db=db, base_url="https://tms.test",
+                       base_backoff_seconds=0, transport=httpx.MockTransport(handler))
+    def run(note):
+        req = ReattemptRequest(date=day, slot="afternoon", note=note)
+        return asyncio.run(client.schedule_reattempt(awb, req))
+
+    with pytest.raises(TmsTransientError):
+        run("Customer confirmed via ResQFlow AI")
+    assert calls == ["POST", "GET"] * 4
+    run("Different operator reply")
+    assert calls[8] == "GET"
+    assert len(writes) == (4 if applied else 5)
+    assert len(set(writes)) == 1
+    run("Another operator reply")
+    assert len(writes) == (4 if applied else 5)
+    assert db.query(TmsIdempotencyRecord).one().execution_state == "SUCCEEDED"
+    db.close()
+
+
+def test_failed_timeline_mention_does_not_confirm_a_reattempt():
+    target = {"date": "2026-12-28", "slot": "afternoon"}
+    assert not _reconcile_reattempt({"next_attempt": None, "timeline": [
+        {"event": "failed", **target}]}, target)
+
+
+def test_legacy_ai_500_operator_retry_blocks_wrong_slot_and_failed_reads(monkeypatch):
+    from app.api import ops_routes
+    from app.models.conversation import Conversation, Message
+    from app.tms.client import _payload_fingerprint
+    from fastapi import HTTPException
+    db = _make_memory_db()
+    awb, tenant = "LEGACY_500", hash_api_key("legacy")
+    ship = Shipment(awb=awb, status="open", tms_api_key_hash=tenant)
+    db.add(ship)
+    db.flush()
+    slot = {"date": _next_valid_non_sunday_ist().isoformat(), "slot": "afternoon"}
+    original = {**slot, "note": "Customer confirmed via ResQFlow AI"}
+    conv = Conversation(shipment_id=ship.id, awb=awb, tms_api_key_hash=tenant,
+                        state="human_active", assigned_mode="human", pending_action="reattempt",
+                        pending_payload_json=slot)
+    db.add(conv)
+    db.add(TmsIdempotencyRecord(
+        logical_action_key=f"{tenant}:{awb}:reattempt:{_payload_fingerprint(original)}",
+        idempotency_key="legacy-key", awb=awb, action_type="reattempt",
+        endpoint=f"/v1/shipments/{awb}/reattempt", request_payload_json=original,
+        status="pending", execution_state="RETRYABLE_FAILURE", http_status=500, attempt_count=4))
+    db.commit()
+    calls = []
+
+    def handler(req):
+        calls.append(req.method)
+        if len(calls) == 1:
+            return httpx.Response(500)
+        return httpx.Response(200, json={"awb": awb, "next_attempt": slot})
+
+    client = TmsClient(api_key="legacy", db=db, base_url="https://tms.test",
+                       max_attempts=1, transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(ops_routes, "_resolve_tms_client", lambda *_: client)
+
+    def retry(value):
+        body = ops_routes.OperatorMessageRequest(text="Slot verified", action="reattempt",
+                                                 payload={**slot, "slot": value, "note": "Ops reply"})
+        return asyncio.run(ops_routes.send_operator_message(conv.id, body, db))
+
+    with pytest.raises(HTTPException) as conflict:
+        retry("morning")
+    assert conflict.value.status_code == 409 and not calls
+    with pytest.raises(HTTPException) as failure:
+        retry("afternoon")
+    assert failure.value.status_code == 502 and calls == ["GET"]
+    db.rollback()
+    assert db.query(Message).count() == 0 and conv.pending_action == "reattempt"
+    retry("afternoon")
+    assert calls == ["GET", "GET"]
+    assert db.query(Message).count() == 1 and conv.pending_action is None
+    assert db.query(TmsIdempotencyRecord).one().status == "reconciled"
+    db.close()

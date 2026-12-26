@@ -128,13 +128,9 @@ def _reconcile_reattempt(shipment: dict[str, Any], payload: dict[str, Any]) -> b
     if ship_date and ship_slot and ship_date == target_date and ship_slot == target_slot:
         return True
 
-    for entry in shipment.get("timeline") or []:
-        if not isinstance(entry, dict):
-            continue
-        event_text = json.dumps(entry, sort_keys=True).lower()
-        if target_date in event_text and target_slot in event_text:
-            return True
+    # A historical mention (including a failed attempt) is not a current booking.
     return False
+
 
 
 def _norm_addr_part(val: Any) -> str:
@@ -471,11 +467,14 @@ class TmsClient:
         awb: str,
         payload: dict[str, Any],
         reconcile_fn: Callable[[dict[str, Any], dict[str, Any]], bool],
+        *, require_read: bool = False,
     ) -> dict[str, Any] | None:
         """Inspect GET /v1/shipments/{awb} to detect succeeded writes whose response dropped."""
         t0 = time.perf_counter()
         try:
             shipment_data = await self.get_shipment(awb)
+            if not isinstance(shipment_data, dict) or not shipment_data or shipment_data.get("awb", awb) != awb:
+                raise TmsTransientError("Invalid shipment read-back.")
         except TmsClientError as exc:
             record_integration_event(
                 self.db,
@@ -484,6 +483,8 @@ class TmsClient:
                 duration_ms=(time.perf_counter() - t0) * 1000.0,
                 error_category=type(exc).__name__,
             )
+            if require_read:
+                raise TmsTransientError("Shipment check unavailable. Retry held.") from exc
             return None
 
         if reconcile_fn(shipment_data, payload):
@@ -530,7 +531,25 @@ class TmsClient:
         if self.db is None:
             raise ValueError("Database session is required for idempotent TMS writes.")
 
-        logical_key = f"{self.key_hash}:{awb}:{action_type}:{_payload_fingerprint(payload)}"
+        prefix = f"{self.key_hash}:{awb}:{action_type}:"
+        logical_key = prefix + _payload_fingerprint(payload)
+        if action_type == "reattempt":
+            # Operator chat text changes between attempts. Use one stable identity
+            # per slot, including across workers. Preserve pre-upgrade keys.
+            target = {k: payload[k] for k in ("date", "slot")}
+            legacy = self.db.scalars(select(TmsIdempotencyRecord).where(
+                TmsIdempotencyRecord.awb == awb,
+                TmsIdempotencyRecord.action_type == action_type,
+                TmsIdempotencyRecord.logical_action_key.startswith(prefix, autoescape=True),
+            )).all()
+            matches = [row for row in legacy if row.logical_action_key == logical_key or
+                       all((row.request_payload_json or {}).get(k) == v for k, v in target.items())]
+            if len(matches) > 1:
+                raise TmsTransientError("Multiple records for this slot. Verify the TMS before retrying.")
+            logical_key = matches[0].logical_action_key if matches else prefix + _payload_fingerprint(target)
+            if not matches:
+                # Persist and send identical masked notes so replay never requires raw PII.
+                payload = {**payload, "note": redact_dict(payload.get("note", ""))}
         write_lock = await self._get_logical_lock(logical_key)
         lease_owner = f"worker-{uuid.uuid4().hex[:8]}"
 
@@ -576,6 +595,12 @@ class TmsClient:
                         record.http_status or 400,
                         f"Prior permanent TMS failure for {action_type} ({awb}) is not retryable.",
                     )
+                if action_type == "reattempt" and record.request_payload_json:
+                    # Never reuse a provider key with a different request body.
+                    original = record.request_payload_json
+                    if logical_key != prefix + _payload_fingerprint(original) and logical_key != prefix + _payload_fingerprint(target):
+                        raise TmsTransientError("Original request unavailable. Verify the TMS before retrying.")
+                    payload = original
                 lease_exp = record.lease_expires_at
                 if lease_exp is not None and lease_exp.tzinfo is None:
                     lease_exp = lease_exp.replace(tzinfo=timezone.utc)
@@ -597,7 +622,15 @@ class TmsClient:
             if record.attempt_count > 0 or was_unknown_outcome:
                 record.execution_state = "RECONCILING"
                 self.db.commit()
-                reconciled = await self._try_reconcile_shipment(awb, payload, reconcile_fn)
+                try:
+                    reconciled = await self._try_reconcile_shipment(
+                        awb, payload, reconcile_fn, require_read=action_type == "reattempt"
+                    )
+                except TmsTransientError:
+                    record.execution_state = "UNKNOWN_OUTCOME" if was_unknown_outcome else "RETRYABLE_FAILURE"
+                    record.lease_expires_at = None
+                    self.db.commit()
+                    raise
                 if reconciled is not None:
                     record.status = "reconciled"
                     record.execution_state = "SUCCEEDED"

@@ -1,5 +1,8 @@
 """Health check, readiness probe, and non-secret runtime auth status endpoints."""
 
+import os
+import re
+
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import text
 
@@ -10,12 +13,16 @@ router = APIRouter(tags=["health"])
 
 
 @router.get("/health")
-def health_check() -> dict[str, str]:
+def health_check(revision: bool = False) -> dict[str, str]:
     """Return fast liveness status without blocking on external databases or APIs."""
-    return {
+    result = {
         "status": "ok",
         "service": "resqflow-ai",
     }
+    sha = os.getenv("RENDER_GIT_COMMIT", "")
+    if revision and re.fullmatch(r"[0-9a-f]{40}", sha):
+        result["revision"] = sha
+    return result
 
 
 @router.get("/ready")

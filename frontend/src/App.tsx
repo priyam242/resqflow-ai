@@ -98,10 +98,15 @@ export default function App() {
 
   const [opsInput, setOpsInput] = useState("");
   const [opsAction, setOpsAction] = useState("");
-  const [opsReattemptDate, setOpsReattemptDate] = useState(() => getIstDatePlusDays(1));
-  const [opsReattemptSlot, setOpsReattemptSlot] = useState<"morning" | "afternoon" | "evening">(
+  const [draftDate, setOpsReattemptDate] = useState(() => {
+    const day = getIstDatePlusDays(1);
+    return new Date(day).getUTCDay() === 0 ? getIstDatePlusDays(2) : day;
+  });
+  const [draftSlot, setOpsReattemptSlot] = useState<"morning" | "afternoon" | "evening">(
     "morning"
   );
+  const opsReattemptDate = detail?.conversation.retry_slot?.date ?? draftDate;
+  const opsReattemptSlot = detail?.conversation.retry_slot?.slot ?? draftSlot;
   const [opsAddrLine1, setOpsAddrLine1] = useState("");
   const [opsAddrLandmark, setOpsAddrLandmark] = useState("");
   const [opsAddrCity, setOpsAddrCity] = useState("");

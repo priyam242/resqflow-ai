@@ -470,6 +470,16 @@ def list_ops_conversations(
     return results
 
 
+def _pending_reattempt(conv: Conversation) -> dict[str, str] | None:
+    if conv.state != "human_active" or conv.pending_action != "reattempt":
+        return None
+    data = conv.pending_payload_json or {}
+    day, slot = data.get("date"), data.get("slot")
+    if isinstance(day, str) and slot in ("morning", "afternoon", "evening"):
+        return {"date": day, "slot": slot}
+    return None
+
+
 @router.get("/conversations/{conversation_id}")
 def get_ops_conversation_detail(
     conversation_id: str,
@@ -499,6 +509,8 @@ def get_ops_conversation_detail(
         .order_by(TmsIdempotencyRecord.id.asc())
     ).all()
 
+    retry_slot = _pending_reattempt(conv)
+
     trace_by_msg_id: dict[int, dict[str, Any]] = {}
     visible_timeline: list[ShipmentTimelineEvent] = []
     for ev in timeline:
@@ -522,6 +534,7 @@ def get_ops_conversation_detail(
             "assigned_mode": conv.assigned_mode,
             "reminder_sent": conv.reminder_sent,
             "pending_action": conv.pending_action,
+            "retry_slot": retry_slot,
             "state_version": conv.state_version or 0,
             "resolved_outcome": conv.resolved_outcome,
             "llm_calls_count": conv.llm_calls_count,
@@ -665,15 +678,11 @@ async def send_operator_message(
     if ship is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shipment not found.")
 
-    db.add(
-        Message(
-            conversation_id=conv.id,
-            sender="ops",
-            text=body.text,
-            intent_detected=body.action,
-            resolution_source="human",
-        )
-    )
+    retry_slot = _pending_reattempt(conv)
+    if body.action == "reattempt" and retry_slot and any(
+        body.payload.get(k) != v for k, v in retry_slot.items()
+    ):
+        raise HTTPException(status_code=409, detail="Retry the original delivery slot or obtain fresh consent.")
 
     # A real operator reply claims a timed-out thread until explicit release.
     if conv.state == "escalated_no_reply" and conv.resolved_outcome == "no_reply":
@@ -740,7 +749,21 @@ async def send_operator_message(
         conv.state = "resolved"
         conv.resolved_outcome = body.action
         conv.resolved_at = utc_now()
+        conv.pending_action = None
+        conv.pending_payload_json = None
         executed_action = body.action
+
+    # TMS checkpoints commit independently. Do not publish a success message
+    # while the upstream write is still unverified.
+    db.add(
+        Message(
+            conversation_id=conv.id,
+            sender="ops",
+            text=body.text,
+            intent_detected=body.action,
+            resolution_source="human",
+        )
+    )
 
     db.commit()
     return {"status": "sent", "executed_action": executed_action}

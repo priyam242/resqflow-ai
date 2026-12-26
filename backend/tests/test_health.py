@@ -34,3 +34,12 @@ def test_settings_start_without_env_file(tmp_path: Path) -> None:
     assert settings.DATABASE_URL == ""
     assert settings.TMS_API_KEY == ""
     assert settings.GEMINI_API_KEY == ""
+
+
+def test_health_revision_is_opt_in_and_only_exposes_commit_sha(monkeypatch):
+    client = TestClient(app)
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "a" * 40)
+    assert "revision" not in client.get("/api/health").json()
+    assert client.get("/api/health?revision=true").json()["revision"] == "a" * 40
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "invalid")
+    assert "revision" not in client.get("/api/health?revision=true").json()
