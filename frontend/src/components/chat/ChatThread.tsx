@@ -363,7 +363,9 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               if (execState === "RETRYABLE_FAILURE") {
                 return (
                   <div className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-                    <strong>Temporary TMS Error{latestRec?.http_status ? ` (HTTP ${latestRec.http_status})` : ""}:</strong> TMS did not confirm after {latestRec?.attempt_count ?? 1} attempts. &ldquo;Message only&rdquo; sends chat only — select a Verified TMS Action below to retry &amp; resolve.
+                    <strong>Temporary TMS Error{latestRec?.http_status ? ` (HTTP ${latestRec.http_status})` : ""}:</strong> Unverified after {latestRec?.attempt_count ?? 1} attempts. {conv.retry_slot
+                      ? `Choose Schedule Reattempt to check the original slot (${conv.retry_slot.date}, ${conv.retry_slot.slot} IST) before retrying.`
+                      : "Check shipment status before retrying."} Message only sends chat.
                   </div>
                 );
               }
@@ -402,6 +404,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <input
                   type="date"
+                  disabled={!!conv.retry_slot}
                   value={opsReattemptDate}
                   onChange={(e) => {
                     onOpsReattemptDateChange(e.target.value);
@@ -411,6 +414,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                   className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs dark:border-indigo-800 dark:bg-slate-800"
                 />
                 <select
+                  disabled={!!conv.retry_slot}
                   value={opsReattemptSlot}
                   onChange={(e) => {
                     onOpsReattemptSlotChange(
