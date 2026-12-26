@@ -4,7 +4,6 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Bot,
-  CalendarClock,
   Check,
   ChevronDown,
   ChevronUp,
@@ -22,6 +21,7 @@ import {
   SOURCE_BADGE,
   formatIstTimestamp,
   formatLanguageLabel,
+  formatReasonLabel,
   getStatusMeta,
 } from "../../utils/labels";
 import { Badge } from "../ui/Badge";
@@ -155,13 +155,14 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                 {conv.awb}
               </span>
               <Badge tone="neutral">{formatLanguageLabel(conv.language)}</Badge>
-              <Badge tone={isHumanMode ? "indigo" : "emerald"}>
-                {lateReply ? "Awaiting late reply" : isHumanMode ? "Human Mode" : "AI Mode"}
-              </Badge>
-              <Badge tone={stateMeta.tone}>{stateMeta.label}</Badge>
+              {lateReply ? <Badge tone="indigo">Awaiting late reply</Badge> : <>
+                {conv.state !== "human_active" && conv.state !== "resolved" &&
+                  <Badge tone={isHumanMode ? "indigo" : "emerald"}>{isHumanMode ? "Human Mode" : "AI Mode"}</Badge>}
+                <Badge tone={stateMeta.tone}>{stateMeta.label}</Badge>
+              </>}
             </div>
             <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              {ship.brand || "Brand"} · {ship.reason_code || "NDR"}
+              {ship.brand || "Brand"} · {formatReasonLabel(ship.reason_code)}
               {ship.cod_amount ? ` · COD ₹${ship.cod_amount}` : ""}
             </div>
           </div>
@@ -229,24 +230,6 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
           </div>
         )}
 
-        {/* Structured Pending Confirmation Proposal Card */}
-        {conv.state === "awaiting_confirmation" && conv.pending_action && (
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/75 px-3 py-2 dark:border-amber-900/50 dark:bg-amber-950/25">
-            <div className="flex items-center gap-2 text-xs">
-              <CalendarClock className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
-              <div>
-                <span className="font-semibold text-amber-950 dark:text-amber-200">
-                  Pending {conv.pending_action.replace(/_/g, " ")} confirmation
-                </span>
-                <span className="ml-2 text-[11px] text-amber-800 dark:text-amber-300">
-                  Waiting for explicit customer consent before TMS sync
-                </span>
-              </div>
-            </div>
-            <Badge tone="amber">Consent Required</Badge>
-          </div>
-        )}
-
         {ship.opted_out && (
           <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
             <ShieldAlert className="h-4 w-4 shrink-0" />
@@ -305,7 +288,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                   </span>
 
                   <div className="flex items-center gap-1.5">
-                    {sourceMeta && (
+                    {sourceMeta && !isOps && m.resolution_source !== "template" && (
                       <Badge tone={sourceMeta.tone} className="py-0 text-[10px]">
                         {sourceMeta.label}
                       </Badge>
@@ -326,7 +309,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                 <div className="whitespace-pre-wrap break-words">{m.text}</div>
 
                 {/* Expandable AI Decision Explanation ("Why this decision?") */}
-                {!isCust && (
+                {!isCust && !isOps && m.decision_explanation && m.resolution_source !== "template" && (
                   <div className="mt-2 border-t border-white/15 pt-1.5 dark:border-slate-600/50">
                     <button
                       type="button"
@@ -361,10 +344,12 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
       {/* Sticky Composer Footer */}
       <div
         data-testid="chat-composer-footer"
-        className="shrink-0 space-y-2 border-t border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900 sm:p-3"
+        className="max-h-[60%] shrink-0 space-y-2 overflow-y-auto border-t border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900 sm:p-3"
       >
-        {isHumanMode && (
-          <div className="space-y-2 rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+        {isHumanMode && !ship.opted_out && conv.state !== "resolved" && (
+          <details key={conv.id + conv.state} open={!lateReply} className="group">
+            <summary className="cursor-pointer text-xs font-semibold text-indigo-700 dark:text-indigo-300">Operator tools</summary>
+          <div className="mt-2 space-y-2 rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
             {(() => {
               const latestRec = detail.idempotency_records[detail.idempotency_records.length - 1];
               const execState = latestRec?.execution_state;
@@ -537,11 +522,9 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               </button>
             </div>
           </div>
+          </details>
         )}
 
-        {lateReply && <p role="status" className="text-xs text-amber-800 dark:text-amber-300">
-          A new choice resumes this conversation. Previous proposals expire.
-        </p>}
         <QuickReplies key={JSON.stringify([conv.id, conv.state, conv.state_version, conv.pending_action])}
           disabled={busy} revision={conv.state_version} language={conv.language}
           inactive={!lateReply && (isHumanMode || Boolean(conv.resolved_outcome) || conv.state === "resolved")}

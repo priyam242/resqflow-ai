@@ -63,6 +63,8 @@ export function formatReasonLabel(code: string | null | undefined): string {
 
 export function getStatusMeta(status: string): { label: string; tone: BadgeTone } {
   const s = (status || "").toLowerCase();
+  if (s === "escalated_no_reply") return { label: "Awaiting late reply", tone: "indigo" };
+  if (s === "human_active") return { label: "Human mode", tone: "indigo" };
   if (["resolved", "reattempt_scheduled", "address_updated", "prepaid_link_sent", "succeeded", "reconciled"].includes(s)) {
     return { label: s.replace(/_/g, " "), tone: "emerald" };
   }
