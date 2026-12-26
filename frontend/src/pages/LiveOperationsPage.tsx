@@ -13,6 +13,7 @@ import { ShipmentIntelligence } from "../components/shipments/ShipmentIntelligen
 
 interface LiveOperationsPageProps {
   conversations: ConversationSummary[];
+  showBootstrap: boolean;
   selectedId: string | null;
   detail: ConversationDetail | null;
   busy: boolean;
@@ -56,6 +57,7 @@ interface LiveOperationsPageProps {
 
 export const LiveOperationsPage: React.FC<LiveOperationsPageProps> = ({
   conversations,
+  showBootstrap,
   selectedId,
   detail,
   busy,
@@ -106,12 +108,12 @@ export const LiveOperationsPage: React.FC<LiveOperationsPageProps> = ({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 sm:gap-2.5">
-      <div className="shrink-0">
+      {showBootstrap && <div className="shrink-0">
         <SandboxDrawer
           busy={busy}
           onBootstrapSandbox={onBootstrapSandbox}
         />
-      </div>
+      </div>}
 
       {/* Mobile Queue/Chat Switcher */}
       <div className="flex shrink-0 rounded-lg border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-900 lg:hidden">

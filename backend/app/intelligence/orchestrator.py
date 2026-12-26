@@ -685,7 +685,8 @@ class ConversationOrchestrator:
 
         # Save incoming customer message first unless duplicate event.
         if not (event_id and event_id in ctx.inbound_event_ids):
-            self._save_message(conversation, sender="customer", text=customer_text)
+            echo = selection.transcript(conversation.language, customer_text) if selection else customer_text
+            self._save_message(conversation, sender="customer", text=echo)
 
         # Check Safety Guardrails FIRST (preempts human takeover for STOP).
         # Then build Gate 1 -> Gate 2 -> Gate 3 InterpretationResult only when active AI turn needs it.

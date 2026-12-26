@@ -18,6 +18,26 @@ class CustomerSelection(BaseModel):
     slot: Literal["morning", "afternoon", "evening"] | None = None
     target: Literal["reattempt", "rto", "address_update", "prepaid"] | None = None
 
+    def transcript(self, language: str | None, canonical: str) -> str:
+        """Localize only the stored selection echo. Keep STOP and the engine input canonical."""
+        labels = {
+            "hi": {"prepaid": "ऑनलाइन भुगतान", "return": "ऑर्डर रद्द करें",
+                   "address": "पते के लिए मदद लें", "agent": "एजेंट से बात करें",
+                   "accept": "पुष्टि करें", "decline": "वापस जाएँ",
+                   "morning": "सुबह", "afternoon": "दोपहर", "evening": "शाम"},
+            "hinglish": {"prepaid": "Online pay karein", "return": "Order cancel karein",
+                         "address": "Address ki help lein", "agent": "Agent se baat karein",
+                         "accept": "Confirm karein", "decline": "Wapas",
+                         "morning": "Subah", "afternoon": "Dopahar", "evening": "Shaam"},
+            "ta": {"prepaid": "இணையத்தில் செலுத்து", "return": "ஆர்டரை ரத்து செய்",
+                   "address": "முகவரி உதவி", "agent": "முகவரிடம் பேசு",
+                   "accept": "உறுதி செய்", "decline": "பின்செல்",
+                   "morning": "காலை", "afternoon": "மதியம்", "evening": "மாலை"},
+        }.get(language or "", {})
+        if self.choice == "schedule" and self.slot in labels:
+            return f"{self.day} {labels[self.slot]}"
+        return labels.get(self.choice, canonical)
+
     def interpret(self, *, revision, state, pending, owner, resolved, today, language):
         if revision != self.revision:
             raise SelectionError("Conversation changed. Refresh and review the latest options.")

@@ -1270,6 +1270,7 @@ export default function App() {
 
       {activePage === "ops" && (
         <LiveOperationsPage
+          showBootstrap={!demoMode && allConversations.length === 0 && !busy && !detail}
           conversations={conversations}
           selectedId={selectedId}
           detail={detail}

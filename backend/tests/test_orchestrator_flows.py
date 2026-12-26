@@ -391,3 +391,13 @@ def test_release_after_timeout_preserves_takeover_and_opt_out():
     release_conversation(conv.id, db)
     assert ship.opted_out and conv.state == "resolved"
     db.close()
+
+
+def test_guided_transcript_localizes_display_only():
+    from app.conversation.domain.selection import CustomerSelection
+    choice = CustomerSelection(choice="prepaid", revision=1)
+    assert choice.transcript("hi", "Pay online") == "ऑनलाइन भुगतान"
+    assert choice.transcript("ta", "Pay online") == "இணையத்தில் செலுத்து"
+    assert choice.transcript("hinglish", "Pay online") == "Online pay karein"
+    assert choice.transcript("en", "Pay online") == "Pay online"
+    assert CustomerSelection(choice="stop", revision=1).transcript("hi", "STOP") == "STOP"

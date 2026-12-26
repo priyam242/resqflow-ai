@@ -785,7 +785,7 @@ class DemoSessionStore:
                 msgs.append({
                     "id": next_id,
                     "sender": "customer",
-                    "text": text,
+                    "text": selection.transcript(conv["language"], text) if selection else text,
                     "intent_detected": None,
                     "resolution_source": None,
                     "created_at": now_utc.isoformat(),

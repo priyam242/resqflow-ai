@@ -116,7 +116,7 @@ export const ShipmentQueue: React.FC<ShipmentQueueProps> = ({
             <option value="awaiting_confirmation">Awaiting Confirmation</option>
             <option value="awaiting_pincode">Awaiting Pincode</option>
             <option value="resolved">Resolved</option>
-            <option value="escalated_no_reply">No-Reply Escalated</option>
+            <option value="escalated_no_reply">Awaiting late reply</option>
             <option value="opted_out">Opted Out</option>
           </select>
 
@@ -186,7 +186,7 @@ export const ShipmentQueue: React.FC<ShipmentQueueProps> = ({
         ) : (
           displayedConversations.map((item) => {
             const active = item.id === selectedId;
-            const statusMeta = getStatusMeta(item.resolved_outcome || item.state);
+            const statusMeta = getStatusMeta(item.state === "resolved" ? item.resolved_outcome || item.state : item.state);
             const rel = formatRelativeTime(item.updated_at);
             return (
               <button
@@ -213,7 +213,7 @@ export const ShipmentQueue: React.FC<ShipmentQueueProps> = ({
                   <span>{formatReasonLabel(item.reason_code)}</span>
                   <span>·</span>
                   <span>{formatLanguageLabel(item.language)}</span>
-                  {item.assigned_mode === "human" && (
+                  {item.assigned_mode === "human" && !["escalated_no_reply", "human_active", "resolved"].includes(item.state) && (
                     <>
                       <span>·</span>
                       <span className="text-indigo-600 dark:text-indigo-400">Human Ops</span>
