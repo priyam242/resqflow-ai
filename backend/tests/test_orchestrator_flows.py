@@ -480,3 +480,46 @@ def test_refusal_scope_preserves_consent_and_conflicting_instructions():
                    "I don't want this, cancel notifications"):
         assert rto_conflict(phrase, pending=False)
     assert rto_conflict("wait, not now", pending=True)
+
+
+def test_scoped_recovery_checks_remote_before_and_after_original_key():
+    from datetime import timedelta
+    from app.services.confirmed_recovery import reconcile, SANDBOX
+    from app.models.idempotency import TmsIdempotencyRecord
+    from app.models.shipment import utc_now
+
+    for mode in ("already", "lost", "conflict", "unverified", "no_consent"):
+        posts = []
+        def handler(request):
+            if request.method == "POST":
+                posts.append(request.headers["Idempotency-Key"])
+                assert json.loads(request.content) == payload
+                if mode == "lost":
+                    raise httpx.ReadTimeout("lost")
+                return httpx.Response(200, json={})
+            status = "RTO_CONFIRMED" if mode == "already" or (mode == "lost" and posts) else "NDR"
+            return httpx.Response(200, json=dict(awb=ship.awb, status=status, opted_out=False,
+                next_attempt={} if mode == "conflict" else None, timeline=[{"event":"DELIVERY_FAILED"}]))
+        db, ship, orch = _make_orchestrator(handler)
+        conv, _ = orch.start_outreach(ship)
+        payload = {"reason":"customer_requested_return"}
+        conv.state, conv.assigned_mode = "human_active", "human"
+        conv.pending_action, conv.pending_payload_json = "rto", payload
+        conv.context_json = dict(confirmation_status="rejected" if mode == "no_consent" else "confirmed",
+            current_proposal=dict(status="confirmed", action_type="rto", proposal_version=conv.proposal_version,
+            normalized_payload=payload, expires_at_iso=(utc_now()+timedelta(hours=1)).isoformat()))
+        client = TmsClient(api_key="orch-test-key", base_url=SANDBOX, transport=httpx.MockTransport(handler))
+        rec = TmsIdempotencyRecord(awb=ship.awb, action_type="rto", request_payload_json=payload,
+            logical_action_key=f"{client.key_hash}:{ship.awb}:rto:sample", idempotency_key="original",
+            endpoint=f"/v1/shipments/{ship.awb}/rto", status="pending", execution_state="RETRYABLE_FAILURE")
+        db.add(rec)
+        db.commit()
+        v = conv.state_version
+        result = asyncio.run(reconcile(db,client,rec.id,v))
+        if mode in ("already","lost"):
+            assert result == "verified" and conv.state == "resolved"
+            assert asyncio.run(reconcile(db,client,rec.id,v)) == "ineligible"
+        else:
+            assert rec.status == "pending" and conv.state == "human_active"
+        assert posts == (["original"] if mode in ("lost","unverified") else [])
+        db.close()
