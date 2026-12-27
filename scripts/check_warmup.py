@@ -14,3 +14,22 @@ trap 'echo elapsed=$clock' EXIT
  print(up,ready,r.returncode,r.stdout.splitlines()[-3:],r.stderr)
  if r.returncode != (0 if up < 360 and ready == 200 else 1):
   raise SystemExit("Unexpected warmup outcome")
+
+# Exercise the actual preflight in both runner modes with a virtual clock.
+jobs = src['jobs']
+assert jobs['recover-maintenance']['steps'] == jobs['trigger-maintenance']['steps']
+assert jobs['recover-maintenance']['env']['ALLOW_RECOVERY'] == 'false'
+assert jobs['recover-maintenance']['if'] == "needs.trigger-maintenance.outputs.retry == 'true'"
+post = next(s for s in jobs['trigger-maintenance']['steps'] if s.get('id') == 'tick')
+assert post['if'] == "steps.warmup.outputs.retry != 'true'"
+assert post['run'].count('-X POST') == 1 and '--retry' not in post['run']
+for recovery, up, ready, expected, defer in [
+    ('true', 999, 200, 0, True), ('false', 999, 200, 1, False),
+    ('false', 0, 200, 0, False), ('true', 0, 503, 0, True),
+    ('true', 0, 401, 1, False), ('true', 0, 200, 0, False),
+]:
+    config = f'ALLOW_RECOVERY={recovery}; GITHUB_OUTPUT=/dev/stdout; up={up}; ready={ready}\n'
+    result = subprocess.run(['bash', '-c', config + setup + step], timeout=5, capture_output=True, text=True)
+    assert result.returncode == expected, result.stdout
+    assert ('retry=true' in result.stdout) == defer, result.stdout
+    print('PASS preflight', recovery, up, ready, 'deferred', defer)
