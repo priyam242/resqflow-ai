@@ -523,3 +523,47 @@ def test_scoped_recovery_checks_remote_before_and_after_original_key():
             assert rec.status == "pending" and conv.state == "human_active"
         assert posts == (["original"] if mode in ("lost","unverified") else [])
         db.close()
+
+
+def test_selected_reply_language_preserves_consent_and_history():
+    import pytest
+    from app.conversation.domain.selection import CustomerSelection, SelectionError
+    writes = []
+
+    def handler(req):
+        writes.append(req.method)
+        return httpx.Response(200, json={"status":"RTO_CONFIRMED"})
+
+    db, ship, orch = _make_orchestrator(handler, preferred_language="en")
+    conv, greeting = orch.start_outreach(ship)
+    def turn(choice, language, **extra):
+        sel = CustomerSelection(choice=choice, language=language, revision=conv.state_version, **extra)
+        return asyncio.run(orch.handle_customer_message(conv, ship, "", selection=sel))
+    assert "ऑर्डर" in turn("return", "hi")[0]
+    assert conv.language == "hi" and conv.pending_action == "rto"
+    assert conv.messages[0].text == greeting
+    with pytest.raises(SelectionError):
+        turn("accept", "ta", target="prepaid")
+    assert not writes and conv.language == "hi"
+    turn("decline", "hinglish", target="rto")
+    assert conv.language == "hinglish" and not conv.pending_action
+    assert "ஆர்டரை" in turn("return", "ta")[0]
+    assert not writes
+    turn("accept", "en", target="rto")
+    assert writes == ["POST"] and conv.language == "en"
+    db.close()
+
+
+def test_demo_reply_language_is_per_conversation():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    client = TestClient(app)
+    snap = client.post("/api/demo/sessions").json()
+    path = "/api/demo/sessions/" + snap["session_id"] + "/messages"
+    msg = {"conversation_id":"demo-en-6","selection":{"choice":"return","revision":1,"language":"bad"}}
+    assert client.post(path,json=msg).status_code == 422
+    msg["selection"]["language"] = "ta"
+    result = client.post(path,json=msg).json()
+    assert result["snapshot"]["details"]["demo-en-6"]["conversation"]["language"] == "ta"
+    assert "ஆர்டரை" in result["snapshot"]["details"]["demo-en-6"]["messages"][-1]["text"]
+    assert not result["snapshot"]["details"]["demo-en-6"]["idempotency_records"]

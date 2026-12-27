@@ -657,10 +657,12 @@ class ConversationOrchestrator:
 
         selected = None
         if selection:
+            if selection.language:
+                ctx.preferred_language = ctx.last_meaningful_language = selection.language
             customer_text, selected = selection.interpret(
                 revision=conversation.state_version or 0, state=conversation.state,
                 pending=conversation.pending_action, owner=conversation.assigned_mode,
-                resolved=conversation.resolved_outcome, today=clock.today_ist, language=conversation.language)
+                resolved=conversation.resolved_outcome, today=clock.today_ist, language=ctx.preferred_language)
         brand_cfg = self._get_brand_config(shipment.brand)
         brand_policy = BrandPolicySnapshot(
             brand=shipment.brand,
@@ -685,7 +687,7 @@ class ConversationOrchestrator:
 
         # Save incoming customer message first unless duplicate event.
         if not (event_id and event_id in ctx.inbound_event_ids):
-            echo = selection.transcript(conversation.language, customer_text) if selection else customer_text
+            echo = selection.transcript(ctx.preferred_language, customer_text) if selection else customer_text
             self._save_message(conversation, sender="customer", text=echo)
 
         # Check Safety Guardrails FIRST (preempts human takeover for STOP).
