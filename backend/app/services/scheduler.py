@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import time
 from typing import Any
 
@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..database import get_session_factory
 from ..models.conversation import Conversation
+from ..models.telemetry import IntegrationHealthRecord
 from ..models.shipment import Shipment, ShipmentTimelineEvent, utc_now
 from ..safety.crypto import decrypt_secret
 from ..safety.pii import get_safe_logger
@@ -244,6 +245,10 @@ async def run_maintenance_cycle(
                 return res
 
         try:
+            # Check freshness inside both locks. Never suppress explicit operator or cron ticks.
+            if trigger_source == "internal_worker" and get_settings().MAINTENANCE_TRIGGER_TOKEN.strip():
+                if not _maintenance_due(db, now_utc or utc_now()):
+                    return {"status": "skipped_recent_success"}
             reminders = process_no_reply_reminders(
                 db,
                 now_utc=now_utc,
@@ -334,24 +339,35 @@ async def run_maintenance_cycle(
                     lock_conn.close()
 
 
+def _maintenance_due(db: Session, now: datetime) -> bool:
+    """Keep the fallback idle when another trigger recently completed a cycle."""
+    row = db.get(IntegrationHealthRecord, "scheduler")
+    if row is None or row.last_success_at is None:
+        return True
+    last = row.last_success_at
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return now - last >= timedelta(minutes=15)
+
+
 async def background_maintenance_loop(stop_event: asyncio.Event) -> None:
     """Periodic background loop started only when BACKGROUND_WORKER_ENABLED=true."""
     settings = get_settings()
     interval = max(int(settings.BACKGROUND_POLL_INTERVAL_SECONDS), 30)
     logger.info("Background maintenance worker started (interval=%ss).", interval)
 
+    # Let an external trigger waking this process complete before checking the backlog.
+    delay = min(interval, 60) if settings.MAINTENANCE_TRIGGER_TOKEN.strip() else interval
     while not stop_event.is_set():
         try:
-            await asyncio.wait_for(stop_event.wait(), timeout=interval)
+            await asyncio.wait_for(stop_event.wait(), timeout=delay)
             break
         except asyncio.TimeoutError:
             pass
 
-        sf = get_session_factory()
-        db = sf()
+        delay = interval
         try:
-            await run_maintenance_cycle(db, trigger_source="internal_worker")
+            with get_session_factory()() as db:
+                await run_maintenance_cycle(db, trigger_source="internal_worker")
         except Exception as exc:  # noqa: BLE001
             logger.warning("Background maintenance cycle error: %s", type(exc).__name__)
-        finally:
-            db.close()

@@ -19,9 +19,13 @@ jobs:
     # Total worst-case budget (~560s: 20s setup + 360s warmup + 45s /api/ready + 120s POST + 15s validate)
     # remains cleanly under 720s (12m) with a 160s safety margin.
     timeout-minutes: 12
-    steps:
+    outputs:
+      retry: ${{ steps.warmup.outputs.retry }}
+    env:
+      ALLOW_RECOVERY: "true"
+    steps: &maintenance_steps
       - name: Checkout repository for response validator
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Verify required configuration (fail closed when missing)
         env:
@@ -33,12 +37,23 @@ jobs:
             exit 1
           fi
 
-      - name: Wake dormant Render instance and verify /api/ready within explicit deadline budget
+      - id: warmup
+        name: Wake dormant Render instance and verify /api/ready within explicit deadline budget
         env:
           RESQFLOW_APP_URL: ${{ vars.RESQFLOW_APP_URL }}
         run: |
           HEALTH_URL="${RESQFLOW_APP_URL%/}/api/health"
           READY_URL="${RESQFLOW_APP_URL%/}/api/ready"
+          # Recovery is allowed only before a POST, never after an ambiguous write.
+          transient_failure() {
+            if [ "$ALLOW_RECOVERY" = "true" ]; then
+              echo "retry=true" >> "$GITHUB_OUTPUT"
+              echo "::warning::$1. Moving preflight to a fresh runner."
+              exit 0
+            fi
+            echo "::error::$1. Maintenance POST not sent."
+            exit 1
+          }
           WARMUP_BUDGET_S=360
           DEADLINE_EPOCH=$(( $(date +%s) + WARMUP_BUDGET_S ))
           WOKEN=0
@@ -57,13 +72,13 @@ jobs:
               echo "Warmup deadline (${WARMUP_BUDGET_S}s) reached cleanly."
               break
             fi
-            PROBE_TIMEOUT=15
+            PROBE_TIMEOUT=55
             if [ "$REMAINING" -lt "$PROBE_TIMEOUT" ]; then
               PROBE_TIMEOUT="$REMAINING"
             fi
             ATTEMPT=$((ATTEMPT + 1))
             set +e
-            OUT=$(curl -sS -o /dev/null -w "%{http_code} %{time_total}" --max-time "$PROBE_TIMEOUT" "$HEALTH_URL" 2>&1)
+            OUT=$(curl -sS -o /dev/null -w "%{http_code} %{time_total}" --max-time "$PROBE_TIMEOUT" --connect-timeout 10 --header "Cache-Control: no-cache" "${HEALTH_URL}?probe=${GITHUB_RUN_ID:-local}-$ATTEMPT" 2>&1)
             CURL_RC=$?
             set -e
             LAST_RC=$CURL_RC
@@ -95,8 +110,7 @@ jobs:
             sleep "$SLEEP_DUR"
           done
           if [ "$WOKEN" != "1" ]; then
-            echo "::error::Render instance did not return HTTP 200 on /api/health within ${WARMUP_BUDGET_S}s across $ATTEMPT attempts (last HTTP $HC, curl_rc=$LAST_RC); aborting before maintenance POST."
-            exit 1
+            transient_failure "Health deadline exhausted after $ATTEMPT probes (HTTP $HC, curl_rc=$LAST_RC)"
           fi
 
           # Bounded /api/ready DB verification (max ~45s) before triggering maintenance POST.
@@ -111,6 +125,9 @@ jobs:
             if [ "$READY_RC" -eq 0 ]; then
               READY_HTTP="${R_OUT%% *}"
               echo "Readiness attempt $R_ATTEMPT -> HTTP $READY_HTTP (${R_OUT#* }s)"
+              case "$READY_HTTP" in
+                400|401|403|404) echo "::error::Readiness rejected (HTTP $READY_HTTP)"; exit 1 ;;
+              esac
               if [ "$READY_HTTP" = "200" ]; then
                 READY_OK=1
                 break
@@ -124,12 +141,12 @@ jobs:
             fi
           done
           if [ "$READY_OK" != "1" ]; then
-            echo "::error::Database readiness /api/ready failed (last HTTP $READY_HTTP, curl_rc=$READY_RC); aborting maintenance POST."
-            exit 1
+            transient_failure "Database readiness failed (HTTP $READY_HTTP, curl_rc=$READY_RC)"
           fi
 
       - name: Trigger restricted maintenance endpoint (single attempt, no blind retries)
         id: tick
+        if: steps.warmup.outputs.retry != 'true'
         env:
           RESQFLOW_APP_URL: ${{ vars.RESQFLOW_APP_URL }}
           MAINTENANCE_TRIGGER_TOKEN: ${{ secrets.MAINTENANCE_TRIGGER_TOKEN }}
@@ -160,7 +177,17 @@ jobs:
           fi
 
       - name: Validate JSON response and write sanitized summary
+        if: steps.tick.outcome == 'success'
         run: |
           python3 scripts/validate_maintenance_response.py /tmp/maint_resp.json \
             --summary-file "$GITHUB_STEP_SUMMARY" \
             --trigger-event "${{ github.event_name }}"
+
+  recover-maintenance:
+    needs: trigger-maintenance
+    if: needs.trigger-maintenance.outputs.retry == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      ALLOW_RECOVERY: "false"
+    steps: *maintenance_steps
