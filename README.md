@@ -177,6 +177,8 @@ A transient preflight failure can move the scheduled job to one fresh GitHub run
 AI usage log, 27 Dec 2026. Codex added preflight recovery, worker freshness checks and regression tests.
 
 ### Chat language
-In Live Operations or Explore Demo, select English, हिन्दी, Hinglish or தமிழ் in the chat header. The customer choices and form change immediately. The next valid customer choice saves that language for this conversation and the agent replies in it. Changing the selection alone never confirms a proposal or writes to the TMS. Existing messages and operator-entered text stay in their original language.
+Fresh guided chats require a language before customer actions appear. Resolved chats show a read-only outcome. In Live Operations or Explore Demo, select English, हिन्दी, Hinglish or தமிழ் in the chat header. The customer choices and form change immediately. The next valid customer choice saves that language for this conversation and the agent replies in it. Changing the selection alone never confirms a proposal or writes to the TMS. Existing messages and operator-entered text stay in their original language.
 
 AI usage log, 27 Dec 2026. Codex tested scoped sandbox read-back, duplicate guards and per-conversation language switching.
+
+27 Dec 2026. Codex added the first-reply language step and read-only resolved view. GitHub maintenance requests minutes 07, 22, 37 and 52 UTC each hour. Repeated health-check 502s can move preflight to a second runner after two minutes. Only one maintenance POST is allowed per workflow run.

@@ -271,7 +271,7 @@ def test_maintenance_cron_workflow_cold_start_warmup_and_single_post() -> None:
     wf = (REPO_ROOT / ".github" / "workflows" / "maintenance_cron.yml").read_text(encoding="utf-8")
     assert "BACKOFFS=" in wf
     assert "for WAIT_SEC in $BACKOFFS;" in wf
-    assert 'cron: "*/15 * * * *"' in wf
+    assert 'cron: "7,22,37,52 * * * *"' in wf
     assert "workflow_dispatch:" in wf
     assert '-X POST "$TARGET_URL"' in wf
     assert "not retrying POST blindly" in wf
