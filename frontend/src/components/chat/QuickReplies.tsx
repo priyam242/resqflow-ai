@@ -2,7 +2,8 @@ import { useState } from "react";
 import type { CustomerSelection } from "../../types";
 
 // ISO days calculated from the Indian business date, independent of browser timezone.
-function deliveryDays() {
+function deliveryDays(language: string | null) {
+  const locale = language === "hi" ? "hi-IN" : language === "ta" ? "ta-IN" : "en-GB";
   const today = new Intl.DateTimeFormat("sv-SE", {
     timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit",
   }).format(new Date());
@@ -10,7 +11,7 @@ function deliveryDays() {
   for (let offset = 1; offset <= 3; offset++) {
     const d = new Date(Date.parse(today + "T00:00:00Z") + offset * 86400000);
     if (d.getUTCDay() === 0) continue;
-    days.push({ value: d.toISOString().slice(0, 10), label: d.toLocaleDateString("en-GB",
+    days.push({ value: d.toISOString().slice(0, 10), label: d.toLocaleDateString(locale,
       { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }) });
   }
   return days;
@@ -50,7 +51,7 @@ export function QuickReplies({ pending, send, disabled, revision, language, inac
   if (revision == null) return <p role="status">Refresh to load customer options.</p>;
   const target = pending && !inactive ? pending : null;
   const label = target && ({rto:t[5], reattempt:t[1], prepaid:t[2], address_update:({hi:"पता बदलें",ta:"முகவரி மாற்றம்",hinglish:"Address badlein"} as Record<string,string>)[language ?? ""] ?? "Update address"} as Record<string,string>)[target];
-  const days = deliveryDays();
+  const days = deliveryDays(language);
   const valid = choice && (choice !== "schedule" || (days.some(d => d.value === day) && slot));
   const caption = ({hi:"ग्राहक का जवाब",ta:"வாடிக்கையாளர் பதில்",hinglish:"Customer ka jawab"} as Record<string,string>)[language ?? ""] ?? "Customer reply";
   const legend = <legend className="mb-1 text-xs font-semibold text-slate-600 dark:text-slate-300">{caption} · Simulation</legend>;

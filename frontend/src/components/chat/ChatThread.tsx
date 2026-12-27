@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   HelpCircle,
+  Languages,
   MessageSquare,
   PanelRight,
   PhoneCall,
@@ -83,6 +84,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onSimulateVoiceCall,
   onOpenMobileDetails,
 }) => {
+  type ChatLanguage = NonNullable<CustomerSelection["language"]>;
+  const [draftLanguage, setDraftLanguage] = useState<{ id: string; revision?: number; language: ChatLanguage }>();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const lastConvIdRef = useRef<string | null>(null);
   const lastMsgCountRef = useRef<number>(0);
@@ -123,6 +126,9 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
 
   const { conversation: conv, shipment: ship, messages } = detail;
   const stateMeta = getStatusMeta(conv.state);
+  const replyLanguage = draftLanguage?.id === conv.id && draftLanguage.revision === conv.state_version
+    ? draftLanguage.language : undefined;
+  const language = replyLanguage ?? conv.language ?? "en";
   const lateReply = conv.state === "escalated_no_reply" && conv.resolved_outcome === "no_reply" && !ship.opted_out;
   const isHumanMode = conv.assigned_mode === "human";
 
@@ -154,7 +160,19 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               <span className="truncate font-mono text-sm font-semibold text-slate-900 dark:text-white">
                 {conv.awb}
               </span>
-              <Badge tone="neutral">{formatLanguageLabel(conv.language)}</Badge>
+              <label className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700 focus-within:ring-2 focus-within:ring-indigo-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100">
+                <Languages aria-hidden="true" className="h-3.5 w-3.5" />
+                <select aria-label="Chat language" title="Applies to the next customer choice and agent reply"
+                  className="h-8 cursor-pointer bg-white outline-none disabled:opacity-60 dark:bg-slate-800"
+                  disabled={busy || Boolean(ship.opted_out) || conv.state === "resolved"}
+                  value={language}
+                  onChange={e => setDraftLanguage({id: conv.id, revision: conv.state_version, language: e.target.value as ChatLanguage})}>
+                  <option value="en">English</option>
+                  <option value="hi">हिन्दी</option>
+                  <option value="hinglish">Hinglish</option>
+                  <option value="ta">தமிழ்</option>
+                </select>
+              </label>
               {lateReply ? <Badge tone="indigo">Awaiting late reply</Badge> : <>
                 {conv.state !== "human_active" && conv.state !== "resolved" &&
                   <Badge tone={isHumanMode ? "indigo" : "emerald"}>{isHumanMode ? "Human Mode" : "AI Mode"}</Badge>}
@@ -530,11 +548,11 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
         )}
 
         <QuickReplies key={JSON.stringify([conv.id, conv.state, conv.state_version, conv.pending_action])}
-          disabled={busy} revision={conv.state_version} language={conv.language}
+          disabled={busy} revision={conv.state_version} language={language}
           inactive={!lateReply && (isHumanMode || Boolean(conv.resolved_outcome) || conv.state === "resolved")}
           optedOut={Boolean(ship.opted_out)}
           pending={conv.state === "awaiting_confirmation" ? conv.pending_action : null}
-          send={onSendSimulatedCustomerReply} />
+          send={choice => onSendSimulatedCustomerReply(replyLanguage ? {...choice, language: replyLanguage} : choice)} />
       </div>
     </section>
   );

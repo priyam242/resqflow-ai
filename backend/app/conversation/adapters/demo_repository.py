@@ -768,10 +768,12 @@ class DemoSessionStore:
 
             selected = None
             if selection:
+                if selection.language:
+                    ctx.preferred_language = ctx.last_meaningful_language = selection.language
                 text, selected = selection.interpret(
                     revision=conv["state_version"], state=conv["state"], pending=conv["pending_action"],
                     owner=conv["assigned_mode"], resolved=conv["resolved_outcome"],
-                    today=clock.today_ist, language=conv["language"])
+                    today=clock.today_ist, language=ctx.preferred_language)
             event = CustomerEvent(
                 event_id=event_id,
                 text=text,
@@ -788,7 +790,7 @@ class DemoSessionStore:
                 msgs.append({
                     "id": next_id,
                     "sender": "customer",
-                    "text": selection.transcript(conv["language"], text) if selection else text,
+                    "text": selection.transcript(ctx.preferred_language, text) if selection else text,
                     "intent_detected": None,
                     "resolution_source": None,
                     "created_at": now_utc.isoformat(),

@@ -1,7 +1,6 @@
 """FastAPI application entrypoint and single-origin static SPA serving."""
 
 import asyncio
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -38,17 +37,9 @@ async def lifespan(_app: FastAPI):
     worker_task: asyncio.Task[None] | None = None
     if settings.BACKGROUND_WORKER_ENABLED:
         worker_task = asyncio.create_task(background_maintenance_loop(stop_event))
-    recovery_task = None
-    batch = os.getenv("SANDBOX_RECOVERY_BATCH", "").strip()
-    if batch and settings.APP_ENV.strip().lower() == "production":
-        from .services.confirmed_recovery import recover_selected
-        recovery_task = asyncio.create_task(recover_selected(batch))
     try:
         yield
     finally:
-        if recovery_task is not None:
-            recovery_task.cancel()
-            await asyncio.gather(recovery_task, return_exceptions=True)
         if worker_task is not None:
             stop_event.set()
             worker_task.cancel()

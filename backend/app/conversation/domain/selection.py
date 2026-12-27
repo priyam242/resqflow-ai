@@ -21,6 +21,7 @@ class DeliveryAddress(BaseModel):
 class CustomerSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=0, strict=True)
+    language: Literal["en", "hi", "hinglish", "ta"] | None = None
     choice: Literal["schedule", "prepaid", "return", "agent", "address", "stop", "accept", "decline"]
     day: date | None = None
     slot: Literal["morning", "afternoon", "evening"] | None = None
