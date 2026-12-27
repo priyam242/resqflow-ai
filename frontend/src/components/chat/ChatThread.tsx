@@ -132,6 +132,29 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   const lateReply = conv.state === "escalated_no_reply" && conv.resolved_outcome === "no_reply" && !ship.opted_out;
   const isHumanMode = conv.assigned_mode === "human";
 
+  // An inferred outreach locale is not a customer selection.
+  const closed = Boolean(ship.opted_out) || conv.state === "resolved" ||
+    (!lateReply && Boolean(conv.resolved_outcome) && !isHumanMode);
+  const needsLanguage = !closed && !replyLanguage && !messages.some(m => m.sender === "customer");
+  const languagePicker = (
+              <label className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700 focus-within:ring-2 focus-within:ring-indigo-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100">
+                <Languages aria-hidden="true" className="h-3.5 w-3.5" />
+                <select aria-label="Chat language" title="Applies to the next customer choice and agent reply"
+                  className="h-8 cursor-pointer bg-white outline-none disabled:opacity-60 dark:bg-slate-800"
+                  disabled={busy}
+                  value={needsLanguage ? "" : language}
+                  onChange={e => setDraftLanguage({id: conv.id, revision: conv.state_version, language: e.target.value as ChatLanguage})}>
+                  {needsLanguage && <option value="" disabled>Select language / भाषा चुनें / மொழி</option>}
+                  <option value="en">English</option>
+                  <option value="hi">हिन्दी</option>
+                  <option value="hinglish">Hinglish</option>
+                  <option value="ta">தமிழ்</option>
+                </select>
+              </label>
+  );
+  const outcome = ({rto:"Return to seller confirmed", reattempt:"Delivery reattempt scheduled",
+    address_update:"Address updated", prepaid:"Payment link requested"} as Record<string,string>)[conv.resolved_outcome ?? ""];
+
   const handleComposerKeyDown = (
     e: React.KeyboardEvent<HTMLTextAreaElement>,
     submitFn: () => void
@@ -160,19 +183,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               <span className="truncate font-mono text-sm font-semibold text-slate-900 dark:text-white">
                 {conv.awb}
               </span>
-              <label className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700 focus-within:ring-2 focus-within:ring-indigo-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100">
-                <Languages aria-hidden="true" className="h-3.5 w-3.5" />
-                <select aria-label="Chat language" title="Applies to the next customer choice and agent reply"
-                  className="h-8 cursor-pointer bg-white outline-none disabled:opacity-60 dark:bg-slate-800"
-                  disabled={busy || Boolean(ship.opted_out) || conv.state === "resolved"}
-                  value={language}
-                  onChange={e => setDraftLanguage({id: conv.id, revision: conv.state_version, language: e.target.value as ChatLanguage})}>
-                  <option value="en">English</option>
-                  <option value="hi">हिन्दी</option>
-                  <option value="hinglish">Hinglish</option>
-                  <option value="ta">தமிழ்</option>
-                </select>
-              </label>
+              {!closed && !needsLanguage && languagePicker}
               {lateReply ? <Badge tone="indigo">Awaiting late reply</Badge> : <>
                 {conv.state !== "human_active" && conv.state !== "resolved" &&
                   <Badge tone={isHumanMode ? "indigo" : "emerald"}>{isHumanMode ? "Human Mode" : "AI Mode"}</Badge>}
@@ -196,6 +207,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                 <span>Details</span>
               </button>
             )}
+            {!closed && <>
             <button
               type="button"
               disabled={busy || ship.opted_out}
@@ -219,11 +231,12 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               <UserCog className="h-3.5 w-3.5" />
               <span>{isHumanMode ? "Release to AI" : "Take Over"}</span>
             </button>
+            </>}
           </div>
         </div>
 
         {/* Simulated IVR Voice Call Drawer */}
-        {voicePreview && (
+        {!closed && voicePreview && (
           <div className="mt-2.5 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5 text-xs text-indigo-950 dark:border-indigo-900/60 dark:bg-indigo-950/30 dark:text-indigo-200">
             <div className="flex items-center justify-between gap-2 font-semibold">
               <span>
@@ -364,7 +377,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
         data-testid="chat-composer-footer"
         className="max-h-[60%] shrink-0 space-y-2 overflow-y-auto border-t border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900 sm:p-3"
       >
-        {isHumanMode && !ship.opted_out && conv.state !== "resolved" && (
+        {isHumanMode && !closed && (
           <details key={conv.id + conv.state} open={!lateReply} className="group">
             <summary className="cursor-pointer text-xs font-semibold text-indigo-700 dark:text-indigo-300">Operator tools</summary>
           <div className="mt-2 space-y-2 rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
@@ -547,12 +560,21 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
           </details>
         )}
 
-        <QuickReplies key={JSON.stringify([conv.id, conv.state, conv.state_version, conv.pending_action])}
+        {closed ? (
+          <p role="status" className="text-sm font-medium text-slate-600 dark:text-slate-300">
+            {ship.opted_out ? "Notifications stopped" : outcome ?? "Conversation closed"} · Read only
+          </p>
+        ) : needsLanguage ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">Choose your chat language</span>
+            {languagePicker}
+          </div>
+        ) : <QuickReplies key={JSON.stringify([conv.id, conv.state, conv.state_version, conv.pending_action])}
           disabled={busy} revision={conv.state_version} language={language}
-          inactive={!lateReply && (isHumanMode || Boolean(conv.resolved_outcome) || conv.state === "resolved")}
+          inactive={!lateReply && isHumanMode}
           optedOut={Boolean(ship.opted_out)}
           pending={conv.state === "awaiting_confirmation" ? conv.pending_action : null}
-          send={choice => onSendSimulatedCustomerReply(replyLanguage ? {...choice, language: replyLanguage} : choice)} />
+          send={choice => onSendSimulatedCustomerReply(replyLanguage ? {...choice, language: replyLanguage} : choice)} />}
       </div>
     </section>
   );

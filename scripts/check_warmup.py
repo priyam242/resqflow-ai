@@ -33,3 +33,7 @@ for recovery, up, ready, expected, defer in [
     assert result.returncode == expected, result.stdout
     assert ('retry=true' in result.stdout) == defer, result.stdout
     print('PASS preflight', recovery, up, ready, 'deferred', defer)
+
+    if recovery == "true" and up == 999:
+        assert "Repeated HTTP 502" in result.stdout
+        assert 120 <= int(result.stdout.split("elapsed=")[-1]) < 360

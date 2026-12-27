@@ -3,7 +3,7 @@ name: Scheduled Reminder & Polling Maintenance
 on:
   schedule:
     # Configured 15-minute schedule (actual cadence subject to GitHub Actions queue latency)
-    - cron: "*/15 * * * *"
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -64,6 +64,7 @@ jobs:
           for ((i=0; i <= WARMUP_BUDGET_S/15; i++)); do
             BACKOFFS="$BACKOFFS 15"
           done
+          BAD_GATEWAYS=0
           ATTEMPT=0
           for WAIT_SEC in $BACKOFFS; do
             NOW_EPOCH=$(date +%s)
@@ -86,6 +87,16 @@ jobs:
               HC="${OUT%% *}"
               TIME_S="${OUT#* }"
               echo "Warmup attempt $ATTEMPT -> HTTP $HC (${TIME_S}s, curl_rc=0, rem=${REMAINING}s)"
+              # Move repeated gateway failures to another runner before spending
+              # both full windows. Recovery retains the complete cold-start budget.
+              if [ "$HC" = "502" ]; then
+                BAD_GATEWAYS=$((BAD_GATEWAYS + 1))
+                if [ "$ALLOW_RECOVERY" = "true" ] && [ "$BAD_GATEWAYS" -ge 6 ] && [ "$REMAINING" -le 240 ]; then
+                  transient_failure "Repeated HTTP 502 during health checks ($BAD_GATEWAYS consecutive probes)"
+                fi
+              else
+                BAD_GATEWAYS=0
+              fi
               if [ "$HC" = "200" ]; then
                 WOKEN=1
                 break
@@ -95,6 +106,7 @@ jobs:
                 exit 1
               fi
             else
+              BAD_GATEWAYS=0
               HC="000"
               echo "Warmup attempt $ATTEMPT -> network/curl error (curl_rc=$CURL_RC, rem=${REMAINING}s)"
             fi
