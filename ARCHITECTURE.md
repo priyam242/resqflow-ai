@@ -1,10 +1,14 @@
-# ResQFlow AI — Architecture Specification
+# ResQFlow AI architecture
 
-> **Pilot Pack v1.1 & Live Status Note:** Each sandbox `tms_api_key` receives its own copy of 2,000 NDR events with a tenant-specific AWB/NDR ID prefix and fresh attempt timestamps. `ResQFlow AI` never hardcodes sample AWBs/NDR prefixes, always scopes DB records and idempotency keys by `tms_api_key_hash`, uses targeted `GET /v1/ndr?awb={awb}` in `/api/eval/conversations`, and paginates `GET /v1/ndr` up to `next_page is None`. Live Render production (`https://resqflow-ai-hk99.onrender.com`) runs Neon PostgreSQL (`postgresql+psycopg`). Scheduled reattempts/actions represent customer-confirmed intents, **not** confirmed physical deliveries (`confirmed_deliveries_count` and `cost_per_confirmed_rescued_shipment_inr` remain `null` until downstream delivery confirmation exists). See `README.md` for security, scheduling, and concurrency boundaries.
+[Project overview](README.md) · [Review a shipment](docs/walkthrough_prep.md) · [Discovery](docs/discovery.md)
 
-## Phase 9 · Guided customer actions
+## System boundaries
 
-The existing Live Operations customer simulator and Explore Demo use dropdowns and explicit buttons. There is no separate consumer site. Operator replies remain independent. The diagram in section 1 describes text interpretation for the evaluation and compatibility routes.
+The authenticated console and evaluation API share the same deployment. Each sandbox tenant has its own shipment identifiers. The evaluator looks up the supplied AWB with the caller’s key. The public demo keeps synthetic records in memory and resets to six examples.
+
+## Guided customer actions
+
+Fresh conversations require a language selection before showing customer actions. Completed shipments show a read-only outcome. The Live Operations customer simulator and Explore Demo use dropdowns and explicit buttons. There is no separate consumer site. Operator replies remain independent. The diagram in section 1 describes text interpretation for the evaluation and compatibility routes.
 
 ```mermaid
 flowchart TD
